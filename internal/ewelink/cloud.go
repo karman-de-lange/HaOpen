@@ -1,4 +1,4 @@
-package main
+package ewelink
 
 import (
 	"bytes"
@@ -63,7 +63,7 @@ func signBody(secret string, body []byte) string {
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
-func login(account, password, country, appID, appSecret string) (store, error) {
+func Login(account, password, country, appID, appSecret string) (Store, error) {
 	region := regionForCountry(country)
 	body := map[string]string{
 		"password":    password,
@@ -78,38 +78,38 @@ func login(account, password, country, appID, appSecret string) (store, error) {
 	// so the signed bytes are the bytes that are sent.
 	raw, err := orderedLoginJSON(body)
 	if err != nil {
-		return store{}, err
+		return Store{}, err
 	}
 
-	var s store
+	var s Store
 	s.AppID = appID
 	s.AppSecret = appSecret
 	for attempt := 0; attempt < 2; attempt++ {
 		host, err := apiHost(region)
 		if err != nil {
-			return store{}, err
+			return Store{}, err
 		}
 		req, err := http.NewRequest(http.MethodPost, host+"/v2/user/login", bytes.NewReader(raw))
 		if err != nil {
-			return store{}, err
+			return Store{}, err
 		}
 		req.Header.Set("Authorization", "Sign "+signBody(appSecret, raw))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-CK-Appid", appID)
 		resp, err := doJSON(req)
 		if err != nil {
-			return store{}, err
+			return Store{}, err
 		}
 		if resp.Error == 10004 {
 			next := resp.regionFromData()
 			if next == "" || next == region {
-				return store{}, fmt.Errorf("eWeLink login region mismatch")
+				return Store{}, fmt.Errorf("eWeLink login region mismatch")
 			}
 			region = next
 			continue
 		}
 		if resp.Error != 0 {
-			return store{}, fmt.Errorf("eWeLink login: %s (%d)", resp.Msg, resp.Error)
+			return Store{}, fmt.Errorf("eWeLink login: %s (%d)", resp.Msg, resp.Error)
 		}
 		var data struct {
 			AT   string `json:"at"`
@@ -118,22 +118,22 @@ func login(account, password, country, appID, appSecret string) (store, error) {
 			} `json:"user"`
 		}
 		if err := json.Unmarshal(resp.Data, &data); err != nil {
-			return store{}, err
+			return Store{}, err
 		}
 		if data.AT == "" {
-			return store{}, fmt.Errorf("eWeLink login returned no token")
+			return Store{}, fmt.Errorf("eWeLink login returned no token")
 		}
 		s.Region = region
 		s.AT = data.AT
 		s.APIKey = data.User.APIKey
 		devices, err := fetchDevices(s)
 		if err != nil {
-			return store{}, err
+			return Store{}, err
 		}
 		s.Devices = devices
 		return s, nil
 	}
-	return store{}, fmt.Errorf("eWeLink login failed")
+	return Store{}, fmt.Errorf("eWeLink login failed")
 }
 
 func orderedLoginJSON(fields map[string]string) ([]byte, error) {
@@ -165,12 +165,12 @@ func orderedLoginJSON(fields map[string]string) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-func refreshDevices(s store) (store, error) {
+func RefreshDevices(s Store) (Store, error) {
 	next, err := fetchDevices(s)
 	if err != nil {
 		return s, err
 	}
-	old := map[string]device{}
+	old := map[string]Device{}
 	for _, d := range s.Devices {
 		old[d.ID] = d
 	}
@@ -184,12 +184,12 @@ func refreshDevices(s store) (store, error) {
 	return s, nil
 }
 
-func fetchDevices(s store) ([]device, error) {
+func fetchDevices(s Store) ([]Device, error) {
 	host, err := apiHost(s.Region)
 	if err != nil {
 		return nil, err
 	}
-	var all []device
+	var all []Device
 	begin := 0
 	for pages := 0; pages < 20; pages++ {
 		url := fmt.Sprintf("%s/v2/device/thing?num=30&beginIndex=%d", host, begin)
@@ -236,7 +236,7 @@ func fetchDevices(s store) ([]device, error) {
 			if _, ok := d.Params["switches"]; ok {
 				kind = "switches"
 			}
-			all = append(all, device{
+			all = append(all, Device{
 				Name:   d.Name,
 				ID:     d.DeviceID,
 				Key:    d.DeviceKey,

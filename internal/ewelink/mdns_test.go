@@ -1,4 +1,4 @@
-package main
+package ewelink
 
 import (
 	"encoding/binary"
@@ -69,7 +69,7 @@ func TestLiveScan(t *testing.T) {
 	if os.Getenv("LIVE") == "" {
 		t.Skip()
 	}
-	found, err := scanLAN(4 * time.Second)
+	found, err := ScanLAN(4 * time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

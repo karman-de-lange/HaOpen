@@ -1,0 +1,35 @@
+# AGENTS.md
+
+Rules for working in this repo. Follow them.
+
+## Scope
+
+- Do only what was asked.
+- The user does not edit config. Change Go code and rebuild. No YAML and no runtime config file.
+- Secrets are the exception. One sign-in writes `data/auth.json`. Never put tokens, app secrets, or device keys in source. Never delete `data/` on a rebuild.
+
+## What this is
+
+- One small Go process for a 1 GB, 32-bit box. A few megabytes of RAM.
+- Standard library only. Do not add a module dependency, Home Assistant, gohome, Zigbee2MQTT, a Matter SDK, or a HomeKit library.
+- Sonoff stays on stock eWeLink firmware. Never DIY mode. The eWeLink cloud app must keep working. Local control uses the device key from that one sign-in.
+- Three links, three protocols. Do not force one protocol onto a link it does not fit.
+  - Apple TV: Matter, written here, later. Pair once on the LAN. No Bluetooth radio.
+  - Stock Sonoff: eWeLink LAN. That code is `internal/ewelink`.
+  - `motioncamotion`: a LAN HTTP POST, later. Leave the camera as a stub until asked.
+- iHost is a last-resort Zigbee driver, not part of the core.
+- Rules (person on a camera, empty tank runs the pump) live in Go when they are added. The pump gets a maximum run time.
+- The phone does not run a VPN. Tailscale is for admin on the box.
+
+## Layout
+
+- `cmd/haopen` is the command. Keep prompts and argument parsing there.
+- `internal/ewelink` is the account, discovery, and LAN switch. Keep the protocol there.
+- Run and test from the repo root: `go run ./cmd/haopen`, `go test ./...`.
+
+## Do not
+
+- Paper over a missing device key or a failed LAN command by switching the plug through the cloud.
+- Copy another project's app id or app secret into this repo.
+- Add a second way to talk to the same plug.
+- Add features that were not asked for.

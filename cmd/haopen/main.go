@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"haopen/internal/ewelink"
 )
 
 func main() {
@@ -43,11 +45,11 @@ func usage() {
   haopen on  <name> <channel>
 
 Channel numbers start at 1. The sign-in is once. Keys stay in %s.
-`, storePath())
+`, ewelink.StorePath())
 }
 
 func cmdLogin() error {
-	prev, _ := loadStore()
+	prev, _ := ewelink.LoadStore()
 	in := bufio.NewReader(os.Stdin)
 	account, err := ask(in, "eWeLink email or phone: ")
 	if err != nil {
@@ -80,12 +82,12 @@ func cmdLogin() error {
 			return err
 		}
 	}
-	s, err := login(account, password, country, appID, appSecret)
+	s, err := ewelink.Login(account, password, country, appID, appSecret)
 	if err != nil {
 		return err
 	}
 	// Keep addresses already learned on this network.
-	old := map[string]device{}
+	old := map[string]ewelink.Device{}
 	for _, d := range prev.Devices {
 		old[d.ID] = d
 	}
@@ -95,7 +97,7 @@ func cmdLogin() error {
 			s.Devices[i].Port = p.Port
 		}
 	}
-	if err := saveStore(s); err != nil {
+	if err := ewelink.SaveStore(s); err != nil {
 		return err
 	}
 	fmt.Printf("signed in, %d devices\n", len(s.Devices))
@@ -110,18 +112,18 @@ func cmdLogin() error {
 }
 
 func cmdDevices() error {
-	s, err := loadStore()
+	s, err := ewelink.LoadStore()
 	if err != nil {
 		return fmt.Errorf("not signed in, run: haopen login")
 	}
 	if s.AT != "" {
-		if next, err := refreshDevices(s); err != nil {
+		if next, err := ewelink.RefreshDevices(s); err != nil {
 			fmt.Fprintf(os.Stderr, "cloud list skipped: %v\n", err)
 		} else {
 			s = next
 		}
 	}
-	found, err := scanLAN(3 * time.Second)
+	found, err := ewelink.ScanLAN(3 * time.Second)
 	if err != nil {
 		return err
 	}
@@ -137,7 +139,7 @@ func cmdDevices() error {
 			s.Devices[i].Port = f.Port
 		}
 	}
-	if err := saveStore(s); err != nil {
+	if err := ewelink.SaveStore(s); err != nil {
 		return err
 	}
 	if len(s.Devices) == 0 {
@@ -155,7 +157,7 @@ func cmdDevices() error {
 		}
 		extra := ""
 		if f, ok := found[d.ID]; ok {
-			if state := decryptTXT(f, d.Key); state != "" {
+			if state := ewelink.DecryptTXT(f, d.Key); state != "" {
 				extra = "  " + state
 			}
 		}
@@ -169,7 +171,7 @@ func cmdSwitch(on bool, args []string) error {
 	if err != nil {
 		return err
 	}
-	s, err := loadStore()
+	s, err := ewelink.LoadStore()
 	if err != nil {
 		return fmt.Errorf("not signed in, run: haopen login")
 	}
@@ -184,7 +186,7 @@ func cmdSwitch(on bool, args []string) error {
 		}
 	}
 	if d.IP == "" {
-		found, err := scanLAN(3 * time.Second)
+		found, err := ewelink.ScanLAN(3 * time.Second)
 		if err != nil {
 			return err
 		}
@@ -195,7 +197,7 @@ func cmdSwitch(on bool, args []string) error {
 			}
 		}
 	}
-	state, err := switchLAN(d, on, outlet)
+	state, err := ewelink.SwitchLAN(d, on, outlet)
 	if err != nil {
 		return err
 	}
@@ -205,7 +207,7 @@ func cmdSwitch(on bool, args []string) error {
 			s.Devices[i].Port = d.Port
 		}
 	}
-	if err := saveStore(s); err != nil {
+	if err := ewelink.SaveStore(s); err != nil {
 		return err
 	}
 	fmt.Printf("%s %s\n", d.Name, state)
@@ -239,8 +241,8 @@ func parseSwitchArgs(args []string) (name string, outlet int, ip string, err err
 	return name, outlet, ip, nil
 }
 
-func findDevice(devices []device, name string) (device, error) {
-	var exact, partial []device
+func findDevice(devices []ewelink.Device, name string) (ewelink.Device, error) {
+	var exact, partial []ewelink.Device
 	low := strings.ToLower(name)
 	for _, d := range devices {
 		if strings.EqualFold(d.ID, name) || strings.EqualFold(d.Name, name) {
@@ -255,15 +257,15 @@ func findDevice(devices []device, name string) (device, error) {
 		return exact[0], nil
 	}
 	if len(exact) > 1 {
-		return device{}, fmt.Errorf("%q matches more than one device", name)
+		return ewelink.Device{}, fmt.Errorf("%q matches more than one device", name)
 	}
 	if len(partial) == 1 {
 		return partial[0], nil
 	}
 	if len(partial) > 1 {
-		return device{}, fmt.Errorf("%q matches more than one device", name)
+		return ewelink.Device{}, fmt.Errorf("%q matches more than one device", name)
 	}
-	return device{}, fmt.Errorf("no device %q, run: haopen devices", name)
+	return ewelink.Device{}, fmt.Errorf("no device %q, run: haopen devices", name)
 }
 
 func ask(in *bufio.Reader, prompt string) (string, error) {

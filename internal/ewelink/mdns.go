@@ -1,4 +1,4 @@
-package main
+package ewelink
 
 import (
 	"encoding/binary"
@@ -29,7 +29,7 @@ func encodeDNSName(name string) []byte {
 	return append(b, 0)
 }
 
-func parseMDNS(msg []byte) map[string]found {
+func parseMDNS(msg []byte) map[string]Found {
 	if len(msg) < 12 {
 		return nil
 	}
@@ -46,7 +46,7 @@ func parseMDNS(msg []byte) map[string]found {
 		}
 		off += 4
 	}
-	out := map[string]found{}
+	out := map[string]Found{}
 	targets := map[string]string{} // srv target label -> device id
 	var pending []struct {
 		name string

@@ -1,4 +1,4 @@
-package main
+package ewelink
 
 import (
 	"encoding/json"
@@ -10,16 +10,16 @@ import (
 // must not delete it, or the plugs have to be signed in again.
 const dataDir = "data"
 
-type store struct {
+type Store struct {
 	Region    string   `json:"region"`
 	AppID     string   `json:"appId"`
 	AppSecret string   `json:"appSecret"`
 	AT        string   `json:"at"`
 	APIKey    string   `json:"apiKey"`
-	Devices   []device `json:"devices"`
+	Devices   []Device `json:"devices"`
 }
 
-type device struct {
+type Device struct {
 	Name   string `json:"name"`
 	ID     string `json:"id"`
 	Key    string `json:"key"`
@@ -30,23 +30,23 @@ type device struct {
 	Port   int    `json:"port,omitempty"`
 }
 
-func storePath() string {
+func StorePath() string {
 	return filepath.Join(dataDir, "auth.json")
 }
 
-func loadStore() (store, error) {
-	b, err := os.ReadFile(storePath())
+func LoadStore() (Store, error) {
+	b, err := os.ReadFile(StorePath())
 	if err != nil {
-		return store{}, err
+		return Store{}, err
 	}
-	var s store
+	var s Store
 	if err := json.Unmarshal(b, &s); err != nil {
-		return store{}, err
+		return Store{}, err
 	}
 	return s, nil
 }
 
-func saveStore(s store) error {
+func SaveStore(s Store) error {
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return err
 	}
@@ -55,5 +55,5 @@ func saveStore(s store) error {
 		return err
 	}
 	b = append(b, '\n')
-	return os.WriteFile(storePath(), b, 0600)
+	return os.WriteFile(StorePath(), b, 0600)
 }

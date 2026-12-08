@@ -1,4 +1,4 @@
-package main
+package ewelink
 
 import (
 	"bytes"
@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-type found struct {
+type Found struct {
 	IP   string
 	Port int
 	Raw  string
@@ -21,7 +21,7 @@ type found struct {
 // scanLAN asks the local network for stock eWeLink devices. They answer
 // mDNS as _ewelink._tcp. The query sets the unicast-response bit so the
 // reply comes back to this socket instead of requiring port 5353.
-func scanLAN(timeout time.Duration) (map[string]found, error) {
+func ScanLAN(timeout time.Duration) (map[string]Found, error) {
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
 	if err != nil {
 		return nil, err
@@ -36,7 +36,7 @@ func scanLAN(timeout time.Duration) (map[string]found, error) {
 	}
 
 	deadline := time.Now().Add(timeout)
-	out := map[string]found{}
+	out := map[string]Found{}
 	buf := make([]byte, 9000)
 	for {
 		_ = conn.SetReadDeadline(deadline)
@@ -64,7 +64,7 @@ func scanLAN(timeout time.Duration) (map[string]found, error) {
 	}
 }
 
-func switchLAN(d device, on bool, outlet int) (string, error) {
+func SwitchLAN(d Device, on bool, outlet int) (string, error) {
 	if d.Key == "" {
 		return "", fmt.Errorf("%s has no device key, run haopen login again", d.Name)
 	}
@@ -164,7 +164,7 @@ type outletState struct {
 	Outlet int    `json:"outlet"`
 }
 
-func decryptTXT(f found, deviceKey string) string {
+func DecryptTXT(f Found, deviceKey string) string {
 	if f.Raw == "" || f.IV == "" || deviceKey == "" {
 		return ""
 	}

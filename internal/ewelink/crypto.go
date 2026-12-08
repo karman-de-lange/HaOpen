@@ -1,4 +1,4 @@
-package main
+package ewelink
 
 import (
 	"crypto/aes"
