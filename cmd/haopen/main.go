@@ -89,17 +89,8 @@ func cmdLogin() error {
 	if err != nil {
 		return err
 	}
-	// Keep addresses already learned on this network.
-	old := map[string]ewelink.Device{}
-	for _, d := range prev.Devices {
-		old[d.ID] = d
-	}
-	for i := range s.Devices {
-		if p, ok := old[s.Devices[i].ID]; ok {
-			s.Devices[i].IP = p.IP
-			s.Devices[i].Port = p.Port
-		}
-	}
+	// A cloud refresh has no LAN address. Keep the one a scan already found.
+	ewelink.MergeAddresses(s.Devices, prev.Devices)
 	if err := ewelink.SaveStore(s); err != nil {
 		return err
 	}
@@ -120,7 +111,7 @@ func cmdDevices() error {
 		return nil
 	}
 	for _, d := range s.Devices {
-		fmt.Println(formatDevice(d, where(d, s.Devices)))
+		fmt.Println(formatDevice(d, where(d)))
 	}
 	return nil
 }
@@ -135,7 +126,7 @@ func cmdDevice(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Println(formatDevice(d, where(d, s.Devices)))
+		fmt.Println(formatDevice(d, where(d)))
 		printCommands(d)
 		return nil
 	}
@@ -153,28 +144,53 @@ func cmdDevice(args []string) error {
 	case "white":
 		return runWhite(s, d, args[2:])
 	default:
-		fmt.Println(formatDevice(d, where(d, s.Devices)))
+		fmt.Println(formatDevice(d, where(d)))
 		printCommands(d)
 		return fmt.Errorf("unknown command %q", args[1])
 	}
 }
 
 func printCommands(d ewelink.Device) {
+	for _, line := range commandLines(d) {
+		fmt.Println(line)
+	}
+}
+
+func commandLines(d ewelink.Device) []string {
 	cmds := d.Commands()
 	if len(cmds) == 0 {
-		if err := d.RefuseLAN(); err != nil {
-			fmt.Println(err)
+		if err := d.Unavailable(); err != nil {
+			return []string{err.Error()}
 		}
-		return
+		return nil
 	}
+	name := quoteArg(d.Name)
+	var lines []string
 	for _, c := range cmds {
-		fmt.Println("  " + c)
+		switch c.Name {
+		case "white":
+			lines = append(lines, fmt.Sprintf("  haopen %s white <brightness 1-100> <warmth 0-255>", name))
+		default:
+			if c.Channel {
+				lines = append(lines, fmt.Sprintf("  haopen %s %s <1-%d>", name, c.Name, d.Channels))
+			} else {
+				lines = append(lines, fmt.Sprintf("  haopen %s %s", name, c.Name))
+			}
+		}
 	}
 	if len(d.Names) == d.Channels && d.Channels > 1 {
-		for i, name := range d.Names {
-			fmt.Printf("    %d  %s\n", i+1, name)
+		for i, n := range d.Names {
+			lines = append(lines, fmt.Sprintf("    %d  %s", i+1, n))
 		}
 	}
+	return lines
+}
+
+func quoteArg(name string) string {
+	if strings.ContainsAny(name, " \t\"()") {
+		return strconv.Quote(name)
+	}
+	return name
 }
 
 func loadFresh() (ewelink.Store, error) {
@@ -193,19 +209,7 @@ func loadFresh() (ewelink.Store, error) {
 	if err != nil {
 		return ewelink.Store{}, err
 	}
-	for i := range s.Devices {
-		f, ok := found[s.Devices[i].ID]
-		if !ok {
-			continue
-		}
-		if f.IP != "" {
-			s.Devices[i].IP = f.IP
-		}
-		if f.Port != 0 {
-			s.Devices[i].Port = f.Port
-		}
-		ewelink.ApplyAdvertised(&s.Devices[i], ewelink.DecryptTXT(f, s.Devices[i].Key))
-	}
+	ewelink.AbsorbScan(s.Devices, found)
 	if err := ewelink.SaveStore(s); err != nil {
 		return ewelink.Store{}, err
 	}
@@ -224,116 +228,60 @@ func formatDevice(d ewelink.Device, where string) string {
 	if state := d.State(); state != "" {
 		line += "  " + state
 	}
-	if d.Link == "lan" && d.Key == "" {
+	if d.Route == ewelink.RouteLAN && d.Key == "" {
 		line += "  no lan key"
 	}
 	return line
 }
 
-func where(d ewelink.Device, all []ewelink.Device) string {
-	switch d.Link {
-	case "cloud":
-		return "cloud"
-	case "remote":
-		for _, p := range all {
-			if p.ID == d.Parent {
-				return "on " + p.Name
-			}
-		}
-		return "scene button"
+func where(d ewelink.Device) string {
+	if d.Route == ewelink.RouteLAN && d.IP != "" {
+		return fmt.Sprintf("%s %s:%d", d.Route, d.IP, ewelink.ListenPort(d.Port))
 	}
-	if d.IP != "" {
-		port := d.Port
-		if port == 0 {
-			port = 8081
-		}
-		return fmt.Sprintf("%s:%d", d.IP, port)
-	}
-	if d.ViaCloud(all) {
-		if !d.Online {
-			return "offline"
-		}
-		return "cloud"
-	}
-	if !d.Online {
-		return "offline"
-	}
-	return "not on lan"
+	return d.Route
 }
 
 func runSwitch(s ewelink.Store, d ewelink.Device, on bool, args []string) error {
+	if err := d.Unavailable(); err != nil {
+		return err
+	}
 	outlet, ip, err := parseTail(args, d)
 	if err != nil {
 		return err
 	}
-	if err := reach(&d, ip); err != nil {
+	p := d.SwitchPayload(on, outlet)
+	d = d.WithIP(ip)
+	if err := d.Send(s, p); err != nil {
 		return err
 	}
-	var state string
-	if d.IP == "" && d.ViaCloud(s.Devices) {
-		state, err = ewelink.CloudSwitch(s, d, on, outlet)
-	} else {
-		state, err = ewelink.SwitchLAN(d, on, outlet)
-	}
-	if err != nil {
-		return err
+	state := "off"
+	if on {
+		state = "on"
 	}
 	return remember(s, d, state)
 }
 
 func runWhite(s ewelink.Store, d ewelink.Device, args []string) error {
+	if err := d.Unavailable(); err != nil {
+		return err
+	}
 	br, ct, ip, err := parseWhite(args)
 	if err != nil {
 		return err
 	}
-	if err := reach(&d, ip); err != nil {
-		return err
-	}
-	var state string
-	if d.IP == "" && d.ViaCloud(s.Devices) {
-		state, err = ewelink.CloudWhite(s, d, br, ct)
-	} else {
-		state, err = ewelink.SetWhite(d, br, ct)
-	}
+	p, err := d.WhitePayload(br, ct)
 	if err != nil {
 		return err
 	}
-	return remember(s, d, state)
-}
-
-func reach(d *ewelink.Device, ip string) error {
-	if err := d.RefuseLAN(); err != nil {
+	d = d.WithIP(ip)
+	if err := d.Send(s, p); err != nil {
 		return err
 	}
-	if ip != "" {
-		d.IP = ip
-		if d.Port == 0 {
-			d.Port = 8081
-		}
-	}
-	if d.IP != "" {
-		return nil
-	}
-	found, err := ewelink.ScanLAN(3 * time.Second)
-	if err != nil {
-		return err
-	}
-	if f, ok := found[d.ID]; ok && f.IP != "" {
-		d.IP = f.IP
-		if f.Port != 0 {
-			d.Port = f.Port
-		}
-	}
-	return nil
+	return remember(s, d, fmt.Sprintf("white %d %d", br, ct))
 }
 
 func remember(s ewelink.Store, d ewelink.Device, state string) error {
-	for i := range s.Devices {
-		if s.Devices[i].ID == d.ID {
-			s.Devices[i].IP = d.IP
-			s.Devices[i].Port = d.Port
-		}
-	}
+	ewelink.MergeAddresses(s.Devices, []ewelink.Device{d})
 	if err := ewelink.SaveStore(s); err != nil {
 		return err
 	}

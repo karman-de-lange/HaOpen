@@ -45,16 +45,7 @@ func RefreshDevices(s Store) (Store, error) {
 	if err != nil {
 		return s, err
 	}
-	old := map[string]Device{}
-	for _, d := range s.Devices {
-		old[d.ID] = d
-	}
-	for i := range next {
-		if prev, ok := old[next[i].ID]; ok {
-			next[i].IP = prev.IP
-			next[i].Port = prev.Port
-		}
-	}
+	MergeAddresses(next, s.Devices)
 	s.Devices = next
 	return s, nil
 }
@@ -149,34 +140,6 @@ func fetchHomeThings(s Store, familyID string) ([]Device, error) {
 		all = append(all, d)
 	}
 	return all, nil
-}
-
-// CloudSwitch sets a device through the eWeLink cloud. Used when the device's
-// home is on another IP range and did not answer local discovery.
-func CloudSwitch(s Store, d Device, on bool, outlet int) (string, error) {
-	if !d.Online {
-		return "", fmt.Errorf("%s is offline", d.Name)
-	}
-	_, data := controlPayload(d, on, outlet)
-	if err := postStatus(s, d, data); err != nil {
-		return "", err
-	}
-	return onOff(on), nil
-}
-
-// CloudWhite sets brightness and warmth through the cloud.
-func CloudWhite(s Store, d Device, br, ct int) (string, error) {
-	if !d.Online {
-		return "", fmt.Errorf("%s is offline", d.Name)
-	}
-	data, err := whitePayload(d, br, ct)
-	if err != nil {
-		return "", err
-	}
-	if err := postStatus(s, d, data); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("white %d %d", br, ct), nil
 }
 
 func postStatus(s Store, d Device, params any) error {

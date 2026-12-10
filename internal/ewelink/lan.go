@@ -64,73 +64,115 @@ func ScanLAN(timeout time.Duration) (map[string]Found, error) {
 	}
 }
 
-func SwitchLAN(d Device, on bool, outlet int) (string, error) {
-	command, data := controlPayload(d, on, outlet)
-	if err := postLAN(d, command, data); err != nil {
-		return "", err
+// defaultLANPort is what a stock plug listens on when discovery omits one.
+const defaultLANPort = 8081
+
+// ListenPort is the TCP port for a LAN send. Discovery, where, and send
+// all treat 0 as the stock default.
+func ListenPort(port int) int {
+	if port == 0 {
+		return defaultLANPort
 	}
-	return onOff(on), nil
+	return port
 }
 
-// SetWhite turns a dual-white bulb on at a brightness and warmth.
+type Payload struct {
+	Switch   string   `json:"switch,omitempty"`
+	Switches []Outlet `json:"switches,omitempty"`
+	LType    string   `json:"ltype,omitempty"`
+	White    *White   `json:"white,omitempty"`
+}
+
+type Outlet struct {
+	Switch string `json:"switch"`
+	Outlet int    `json:"outlet"`
+}
+
+type White struct {
+	Br int `json:"br"`
+	Ct int `json:"ct"`
+}
+
+// SwitchPayload builds an on/off body. outlet is 0-based. The LAN path
+// comes from the channel count, not from this body.
+func (d Device) SwitchPayload(on bool, outlet int) Payload {
+	state := onOff(on)
+	if d.Channels > 1 {
+		return Payload{Switches: []Outlet{{Switch: state, Outlet: outlet}}}
+	}
+	return Payload{Switch: state}
+}
+
+// WhitePayload builds the dual-white body. These bulbs have no hue.
 // Brightness is 1 to 100. Warmth is 0 to 255, cool to warm.
-func SetWhite(d Device, br, ct int) (string, error) {
-	data, err := whitePayload(d, br, ct)
-	if err != nil {
-		return "", err
-	}
-	if err := postLAN(d, "switch", data); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("white %d %d", br, ct), nil
-}
-
-func controlPayload(d Device, on bool, outlet int) (string, any) {
-	command := d.Kind
-	if command == "" {
-		command = "switch"
-	}
-	if command == "switches" || outlet > 0 {
-		return "switches", switchesBody{Switches: []outletState{{Switch: onOff(on), Outlet: outlet}}}
-	}
-	return "switch", switchBody{Switch: onOff(on)}
-}
-
-func whitePayload(d Device, br, ct int) (any, error) {
+func (d Device) WhitePayload(br, ct int) (Payload, error) {
 	if !d.HasTrait("light") {
-		return nil, fmt.Errorf("%s has no brightness", d.Name)
+		return Payload{}, fmt.Errorf("%s has no brightness", d.Name)
 	}
 	if br < 1 || br > 100 {
-		return nil, fmt.Errorf("brightness is 1 to 100")
+		return Payload{}, fmt.Errorf("brightness is 1 to 100")
 	}
 	if ct < 0 || ct > 255 {
-		return nil, fmt.Errorf("warmth is 0 to 255")
+		return Payload{}, fmt.Errorf("warmth is 0 to 255")
 	}
-	return map[string]any{
-		"switch": "on",
-		"ltype":  "white",
-		"white":  map[string]int{"br": br, "ct": ct},
+	return Payload{
+		Switch: "on",
+		LType:  "white",
+		White:  &White{Br: br, Ct: ct},
 	}, nil
 }
 
-func postLAN(d Device, command string, data any) error {
-	if err := d.RefuseLAN(); err != nil {
+func (d Device) lanPath() string {
+	if d.Channels > 1 {
+		return "switches"
+	}
+	return "switch"
+}
+
+// WithIP sets the address for a LAN send. It does not make a button or a
+// virtual switch a target, and it does not move a cloud home onto the LAN.
+// A missing address is not itself a route; the stamp already chose one.
+func (d Device) WithIP(ip string) Device {
+	if ip == "" || (d.Route != RouteLAN && d.Route != RouteOffline) {
+		return d
+	}
+	d.IP = ip
+	d.Port = ListenPort(d.Port)
+	d.Route = RouteLAN
+	return d
+}
+
+// Send posts params on the stamped route. Anything that is not lan or cloud
+// returns an error and does not touch the network. A LAN failure is not
+// retried through the cloud.
+func (d Device) Send(s Store, p Payload) error {
+	if err := d.Unavailable(); err != nil {
 		return err
 	}
+	switch d.Route {
+	case RouteLAN:
+		return postLAN(d, p)
+	case RouteCloud:
+		if !d.Online {
+			return fmt.Errorf("%s is offline", d.Name)
+		}
+		return postStatus(s, d, p)
+	case RouteOffline:
+		return fmt.Errorf("%s is offline", d.Name)
+	default:
+		return fmt.Errorf("%s has no route, run: haopen list", d.Name)
+	}
+}
+
+func postLAN(d Device, p Payload) error {
 	if d.Key == "" {
 		return fmt.Errorf("%s has no device key, run haopen login again", d.Name)
 	}
 	if d.IP == "" {
-		if d.Link == "lan" && !d.Online {
-			return fmt.Errorf("%s is offline", d.Name)
-		}
 		return fmt.Errorf("%s is not visible on the LAN", d.Name)
 	}
-	port := d.Port
-	if port == 0 {
-		port = 8081
-	}
-	enc, iv, err := encryptJSON(data, d.Key)
+	port := ListenPort(d.Port)
+	enc, iv, err := encryptJSON(p, d.Key)
 	if err != nil {
 		return err
 	}
@@ -146,7 +188,7 @@ func postLAN(d Device, command string, data any) error {
 	if err != nil {
 		return err
 	}
-	url := fmt.Sprintf("http://%s:%d/zeroconf/%s", d.IP, port, command)
+	url := fmt.Sprintf("http://%s:%d/zeroconf/%s", d.IP, port, d.lanPath())
 	var last error
 	for try := 0; try < 4; try++ {
 		if try > 0 {
@@ -189,19 +231,6 @@ func onOff(on bool) string {
 	return "off"
 }
 
-type switchBody struct {
-	Switch string `json:"switch"`
-}
-
-type switchesBody struct {
-	Switches []outletState `json:"switches"`
-}
-
-type outletState struct {
-	Switch string `json:"switch"`
-	Outlet int    `json:"outlet"`
-}
-
 func DecryptTXT(f Found, deviceKey string) string {
 	if f.Raw == "" || f.IV == "" || deviceKey == "" {
 		return ""
@@ -211,4 +240,57 @@ func DecryptTXT(f Found, deviceKey string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// AbsorbScan records one mDNS pass and stamps each route.
+// A home that answered stays on the LAN, including a device this pass missed.
+// Another firmware home becomes cloud only when some home did answer.
+// A pass that heard nobody is not evidence the house left the subnet.
+// An IP, a port, or a TXT reply counts as an answer. Button and virtual
+// stamps are left as the thing record set them.
+func AbsorbScan(devices []Device, found map[string]Found) {
+	seen := make([]Device, 0, len(found))
+	answered := map[string]bool{}
+	for i := range devices {
+		f, ok := found[devices[i].ID]
+		if !ok {
+			continue
+		}
+		ApplyAdvertised(&devices[i], DecryptTXT(f, devices[i].Key))
+		if f.IP != "" || f.Port != 0 || f.Raw != "" {
+			answered[devices[i].Home] = true
+		}
+		if f.IP == "" && f.Port == 0 {
+			continue
+		}
+		d := Device{ID: devices[i].ID, IP: f.IP, Port: f.Port}
+		if f.IP != "" {
+			d.Port = ListenPort(f.Port)
+		}
+		seen = append(seen, d)
+	}
+	MergeAddresses(devices, seen)
+	if len(answered) == 0 {
+		for i := range devices {
+			if devices[i].Route == "" && devices[i].IP != "" {
+				devices[i].Route = RouteLAN
+			}
+		}
+		return
+	}
+	for i := range devices {
+		switch devices[i].Route {
+		case RouteButton, RouteVirtual:
+			continue
+		}
+		if !answered[devices[i].Home] {
+			devices[i].Route = RouteCloud
+			continue
+		}
+		if devices[i].IP == "" {
+			devices[i].Route = RouteOffline
+			continue
+		}
+		devices[i].Route = RouteLAN
+	}
 }

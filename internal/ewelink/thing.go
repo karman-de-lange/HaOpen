@@ -7,10 +7,10 @@ import (
 	"strings"
 )
 
-// deviceFromItem reads one thing record. Link comes from the record itself:
-// a firmware version means the device speaks eWeLink LAN, a parent with no
-// firmware is a button paired to another device, and neither is a virtual
-// device that exists only in the cloud.
+// deviceFromItem reads one thing record. A parent with no firmware is a
+// scene button. No firmware and no parent is a virtual switch. Anything
+// with firmware gets its route later, from the scan: the record cannot
+// tell a LAN home from a house on another subnet.
 func deviceFromItem(raw json.RawMessage) (Device, bool) {
 	var item struct {
 		Name         string `json:"name"`
@@ -45,11 +45,9 @@ func deviceFromItem(raw json.RawMessage) (Device, bool) {
 	}
 	switch {
 	case d.Parent != "" && !hasFW:
-		d.Link = "remote"
+		d.Route = RouteButton
 	case !hasFW:
-		d.Link = "cloud"
-	default:
-		d.Link = "lan"
+		d.Route = RouteVirtual
 	}
 	if rawSw, ok := item.Params["switches"]; ok {
 		var list []struct {
@@ -57,7 +55,6 @@ func deviceFromItem(raw json.RawMessage) (Device, bool) {
 			Outlet int    `json:"outlet"`
 		}
 		if json.Unmarshal(rawSw, &list) == nil && len(list) > 0 {
-			d.Kind = "switches"
 			n := len(list)
 			for _, sw := range list {
 				if sw.Outlet+1 > n {
@@ -73,11 +70,10 @@ func deviceFromItem(raw json.RawMessage) (Device, bool) {
 			}
 		}
 	} else if sw, ok := jsonString(item.Params["switch"]); ok {
-		d.Kind = "switch"
 		d.Channels = 1
 		d.Switches = []string{sw}
 	}
-	if d.Link == "remote" {
+	if d.Route == RouteButton {
 		var buttons []struct {
 			ID int `json:"id"`
 		}
@@ -104,7 +100,7 @@ func deviceFromItem(raw json.RawMessage) (Device, bool) {
 	} else if _, ok := item.Params["currentHumidity"]; ok {
 		d.Traits = append(d.Traits, "temperature")
 	}
-	if d.Link == "remote" {
+	if d.Route == RouteButton {
 		d.Traits = append(d.Traits, "button")
 	}
 	unit := "C"
@@ -178,25 +174,6 @@ func jsonString(raw json.RawMessage) (string, bool) {
 	return "", false
 }
 
-// ViaCloud is the path for a device whose home has nothing on this subnet.
-// A home that already answered discovery stays on the LAN, including when one
-// of its devices was missed.
-func (d Device) ViaCloud(all []Device) bool {
-	if d.Link == "remote" || d.IP != "" {
-		return false
-	}
-	local := map[string]bool{}
-	for _, o := range all {
-		if o.IP != "" {
-			local[o.Home] = true
-		}
-	}
-	if len(local) == 0 {
-		return d.Online
-	}
-	return !local[d.Home]
-}
-
 // HasTrait reports a capability taken from the thing record.
 func (d Device) HasTrait(name string) bool {
 	for _, t := range d.Traits {
@@ -207,40 +184,35 @@ func (d Device) HasTrait(name string) bool {
 	return false
 }
 
-// Commands are the lines a person can run for this device.
-func (d Device) Commands() []string {
-	if d.Link == "cloud" || d.Link == "remote" {
+// Command is one action this device accepts. Channel is true when the
+// caller must pass a channel number. The binary name is not part of this.
+type Command struct {
+	Name    string
+	Channel bool
+}
+
+// Commands are the actions a person can run. A button and a virtual switch
+// have none. Formatting the haopen line belongs in the command.
+func (d Device) Commands() []Command {
+	switch d.Route {
+	case RouteButton, RouteVirtual:
 		return nil
 	}
-	q := d.Name
-	if strings.ContainsAny(q, " \t\"()") {
-		q = strconv.Quote(q)
-	}
-	var cmds []string
-	if d.Channels > 1 {
-		cmds = append(cmds,
-			fmt.Sprintf("haopen %s on <1-%d>", q, d.Channels),
-			fmt.Sprintf("haopen %s off <1-%d>", q, d.Channels),
-		)
-	} else {
-		cmds = append(cmds,
-			fmt.Sprintf("haopen %s on", q),
-			fmt.Sprintf("haopen %s off", q),
-		)
-	}
+	ch := d.Channels > 1
+	cmds := []Command{{Name: "on", Channel: ch}, {Name: "off", Channel: ch}}
 	if d.HasTrait("light") {
-		cmds = append(cmds, fmt.Sprintf("haopen %s white <brightness 1-100> <warmth 0-255>", q))
+		cmds = append(cmds, Command{Name: "white"})
 	}
 	return cmds
 }
 
-// RefuseLAN reports why this thing cannot take a local on/off command.
-func (d Device) RefuseLAN() error {
-	switch d.Link {
-	case "cloud":
+// Unavailable is why this thing has no on/off. Nil for a device that has one.
+func (d Device) Unavailable() error {
+	switch d.Route {
+	case RouteVirtual:
 		return fmt.Errorf("%s is a virtual switch in the eWeLink app", d.Name)
-	case "remote":
-		return fmt.Errorf("%s is a scene button and has no LAN switch", d.Name)
+	case RouteButton:
+		return fmt.Errorf("%s is a scene button and has no on/off", d.Name)
 	default:
 		return nil
 	}
@@ -248,10 +220,10 @@ func (d Device) RefuseLAN() error {
 
 // About is the short capability line, taken from the thing record.
 func (d Device) About() string {
-	switch d.Link {
-	case "cloud":
+	switch d.Route {
+	case RouteVirtual:
 		return "virtual switch"
-	case "remote":
+	case RouteButton:
 		if d.Channels > 1 {
 			return fmt.Sprintf("%d buttons", d.Channels)
 		}
