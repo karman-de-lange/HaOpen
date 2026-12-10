@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
+	"net/url"
 	"time"
 )
 
@@ -28,141 +28,16 @@ func apiHost(region string) (string, error) {
 	}
 }
 
-func regionForCountry(country string) string {
-	switch country {
-	case "+86":
-		return "cn"
-	case "+1":
-		return "us"
-	default:
-		return "eu"
-	}
-}
-
 type apiError struct {
-	Error  int             `json:"error"`
-	Msg    string          `json:"msg"`
-	Data   json.RawMessage `json:"data"`
-	Region string          `json:"region"`
-}
-
-func (e apiError) regionFromData() string {
-	if e.Region != "" {
-		return e.Region
-	}
-	var box struct {
-		Region string `json:"region"`
-	}
-	_ = json.Unmarshal(e.Data, &box)
-	return box.Region
+	Error int             `json:"error"`
+	Msg   string          `json:"msg"`
+	Data  json.RawMessage `json:"data"`
 }
 
 func signBody(secret string, body []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
-}
-
-func Login(account, password, country, appID, appSecret string) (Store, error) {
-	region := regionForCountry(country)
-	body := map[string]string{
-		"password":    password,
-		"countryCode": country,
-	}
-	if strings.Contains(account, "@") {
-		body["email"] = account
-	} else {
-		body["phoneNumber"] = account
-	}
-	// Struct-like order is not guaranteed for a map. Build the JSON by hand
-	// so the signed bytes are the bytes that are sent.
-	raw, err := orderedLoginJSON(body)
-	if err != nil {
-		return Store{}, err
-	}
-
-	var s Store
-	s.AppID = appID
-	s.AppSecret = appSecret
-	for attempt := 0; attempt < 2; attempt++ {
-		host, err := apiHost(region)
-		if err != nil {
-			return Store{}, err
-		}
-		req, err := http.NewRequest(http.MethodPost, host+"/v2/user/login", bytes.NewReader(raw))
-		if err != nil {
-			return Store{}, err
-		}
-		req.Header.Set("Authorization", "Sign "+signBody(appSecret, raw))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-CK-Appid", appID)
-		resp, err := doJSON(req)
-		if err != nil {
-			return Store{}, err
-		}
-		if resp.Error == 10004 {
-			next := resp.regionFromData()
-			if next == "" || next == region {
-				return Store{}, fmt.Errorf("eWeLink login region mismatch")
-			}
-			region = next
-			continue
-		}
-		if resp.Error != 0 {
-			return Store{}, fmt.Errorf("eWeLink login: %s (%d)", resp.Msg, resp.Error)
-		}
-		var data struct {
-			AT   string `json:"at"`
-			User struct {
-				APIKey string `json:"apikey"`
-			} `json:"user"`
-		}
-		if err := json.Unmarshal(resp.Data, &data); err != nil {
-			return Store{}, err
-		}
-		if data.AT == "" {
-			return Store{}, fmt.Errorf("eWeLink login returned no token")
-		}
-		s.Region = region
-		s.AT = data.AT
-		s.APIKey = data.User.APIKey
-		devices, err := fetchDevices(s)
-		if err != nil {
-			return Store{}, err
-		}
-		s.Devices = devices
-		return s, nil
-	}
-	return Store{}, fmt.Errorf("eWeLink login failed")
-}
-
-func orderedLoginJSON(fields map[string]string) ([]byte, error) {
-	// Country, then whichever account field, then password. The server signs
-	// the raw body, so this only has to be valid JSON, not a particular order.
-	var b bytes.Buffer
-	b.WriteByte('{')
-	first := true
-	write := func(k, v string) {
-		if !first {
-			b.WriteByte(',')
-		}
-		first = false
-		kb, _ := json.Marshal(k)
-		vb, _ := json.Marshal(v)
-		b.Write(kb)
-		b.WriteByte(':')
-		b.Write(vb)
-	}
-	write("countryCode", fields["countryCode"])
-	if v, ok := fields["email"]; ok {
-		write("email", v)
-	}
-	if v, ok := fields["phoneNumber"]; ok {
-		write("phoneNumber", v)
-	}
-	write("password", fields["password"])
-	b.WriteByte('}')
-	return b.Bytes(), nil
 }
 
 func RefreshDevices(s Store) (Store, error) {
@@ -185,75 +60,174 @@ func RefreshDevices(s Store) (Store, error) {
 }
 
 func fetchDevices(s Store) ([]Device, error) {
-	host, err := apiHost(s.Region)
+	homes, err := fetchHomes(s)
 	if err != nil {
 		return nil, err
 	}
 	var all []Device
-	begin := 0
-	for pages := 0; pages < 20; pages++ {
-		url := fmt.Sprintf("%s/v2/device/thing?num=30&beginIndex=%d", host, begin)
-		req, err := http.NewRequest(http.MethodGet, url, nil)
+	seen := map[string]bool{}
+	for _, home := range homes {
+		list, err := fetchHomeThings(s, home.id)
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Authorization", "Bearer "+s.AT)
-		req.Header.Set("X-CK-Appid", s.AppID)
-		resp, err := doJSON(req)
-		if err != nil {
-			return nil, err
-		}
-		if resp.Error != 0 {
-			return nil, fmt.Errorf("eWeLink devices: %s (%d)", resp.Msg, resp.Error)
-		}
-		var data struct {
-			ThingList []struct {
-				ItemData struct {
-					Name      string `json:"name"`
-					DeviceID  string `json:"deviceid"`
-					APIKey    string `json:"apikey"`
-					DeviceKey string `json:"devicekey"`
-					Extra     struct {
-						Model string `json:"model"`
-					} `json:"extra"`
-					Params map[string]any `json:"params"`
-				} `json:"itemData"`
-			} `json:"thingList"`
-			Total int `json:"total"`
-		}
-		if err := json.Unmarshal(resp.Data, &data); err != nil {
-			return nil, err
-		}
-		if len(data.ThingList) == 0 {
-			break
-		}
-		for _, item := range data.ThingList {
-			d := item.ItemData
-			if d.DeviceID == "" {
+		for _, d := range list {
+			if seen[d.ID] {
 				continue
 			}
-			kind := "switch"
-			if _, ok := d.Params["switches"]; ok {
-				kind = "switches"
-			}
-			all = append(all, Device{
-				Name:   d.Name,
-				ID:     d.DeviceID,
-				Key:    d.DeviceKey,
-				APIKey: d.APIKey,
-				Kind:   kind,
-				Model:  d.Extra.Model,
-			})
-		}
-		begin += len(data.ThingList)
-		if data.Total > 0 && begin >= data.Total {
-			break
-		}
-		if len(data.ThingList) < 30 {
-			break
+			seen[d.ID] = true
+			d.Home = home.name
+			all = append(all, d)
 		}
 	}
 	return all, nil
+}
+
+type home struct {
+	id   string
+	name string
+}
+
+func fetchHomes(s Store) ([]home, error) {
+	resp, err := getAPI(s, "/v2/family")
+	if err != nil {
+		return nil, err
+	}
+	var data struct {
+		FamilyList []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"familyList"`
+	}
+	if err := json.Unmarshal(resp.Data, &data); err != nil {
+		return nil, err
+	}
+	if len(data.FamilyList) == 0 {
+		return []home{{name: ""}}, nil
+	}
+	homes := make([]home, 0, len(data.FamilyList))
+	for _, f := range data.FamilyList {
+		homes = append(homes, home{id: f.ID, name: f.Name})
+	}
+	return homes, nil
+}
+
+func fetchHomeThings(s Store, familyID string) ([]Device, error) {
+	q := url.Values{}
+	q.Set("num", "0")
+	if familyID != "" {
+		q.Set("familyid", familyID)
+	}
+	resp, err := getAPI(s, "/v2/device/thing?"+q.Encode())
+	if err != nil {
+		return nil, err
+	}
+	var data struct {
+		ThingList []struct {
+			ItemType int             `json:"itemType"`
+			ItemData json.RawMessage `json:"itemData"`
+		} `json:"thingList"`
+		Total int `json:"total"`
+	}
+	if err := json.Unmarshal(resp.Data, &data); err != nil {
+		return nil, err
+	}
+	// num=0 is the whole list. A beginIndex of 0 skips things whose index is
+	// below 1, and this account has those.
+	if data.Total > len(data.ThingList) {
+		return nil, fmt.Errorf("eWeLink returned %d of %d things", len(data.ThingList), data.Total)
+	}
+	var all []Device
+	for _, item := range data.ThingList {
+		if item.ItemType != 1 && item.ItemType != 2 {
+			continue
+		}
+		d, ok := deviceFromItem(item.ItemData)
+		if !ok {
+			continue
+		}
+		all = append(all, d)
+	}
+	return all, nil
+}
+
+// CloudSwitch sets a device through the eWeLink cloud. Used when the device's
+// home is on another IP range and did not answer local discovery.
+func CloudSwitch(s Store, d Device, on bool, outlet int) (string, error) {
+	if !d.Online {
+		return "", fmt.Errorf("%s is offline", d.Name)
+	}
+	_, data := controlPayload(d, on, outlet)
+	if err := postStatus(s, d, data); err != nil {
+		return "", err
+	}
+	return onOff(on), nil
+}
+
+// CloudWhite sets brightness and warmth through the cloud.
+func CloudWhite(s Store, d Device, br, ct int) (string, error) {
+	if !d.Online {
+		return "", fmt.Errorf("%s is offline", d.Name)
+	}
+	data, err := whitePayload(d, br, ct)
+	if err != nil {
+		return "", err
+	}
+	if err := postStatus(s, d, data); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("white %d %d", br, ct), nil
+}
+
+func postStatus(s Store, d Device, params any) error {
+	host, err := apiHost(s.Region)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(map[string]any{
+		"type":   1,
+		"id":     d.ID,
+		"params": params,
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPost, host+"/v2/device/thing/status", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.AT)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CK-Appid", s.AppID)
+	resp, err := doJSON(req)
+	if err != nil {
+		return err
+	}
+	if resp.Error != 0 {
+		return fmt.Errorf("%s: %s (%d)", d.Name, resp.Msg, resp.Error)
+	}
+	return nil
+}
+
+func getAPI(s Store, path string) (apiError, error) {
+	host, err := apiHost(s.Region)
+	if err != nil {
+		return apiError{}, err
+	}
+	req, err := http.NewRequest(http.MethodGet, host+path, nil)
+	if err != nil {
+		return apiError{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.AT)
+	req.Header.Set("X-CK-Appid", s.AppID)
+	resp, err := doJSON(req)
+	if err != nil {
+		return apiError{}, err
+	}
+	if resp.Error != 0 {
+		return apiError{}, fmt.Errorf("eWeLink %s: %s (%d)", path, resp.Msg, resp.Error)
+	}
+	return resp, nil
 }
 
 func doJSON(req *http.Request) (apiError, error) {

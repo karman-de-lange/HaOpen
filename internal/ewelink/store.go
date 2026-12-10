@@ -11,23 +11,37 @@ import (
 const dataDir = "data"
 
 type Store struct {
-	Region    string   `json:"region"`
-	AppID     string   `json:"appId"`
-	AppSecret string   `json:"appSecret"`
-	AT        string   `json:"at"`
-	APIKey    string   `json:"apiKey"`
-	Devices   []Device `json:"devices"`
+	Region      string   `json:"region"`
+	AppID       string   `json:"appId"`
+	AppSecret   string   `json:"appSecret"`
+	RedirectURL string   `json:"redirectUrl,omitempty"`
+	AT          string   `json:"at"`
+	RT          string   `json:"rt,omitempty"`
+	APIKey      string   `json:"apiKey"`
+	Devices     []Device `json:"devices"`
 }
 
 type Device struct {
-	Name   string `json:"name"`
-	ID     string `json:"id"`
-	Key    string `json:"key"`
-	APIKey string `json:"apiKey"`
-	Kind   string `json:"kind"` // "switch" or "switches"
-	Model  string `json:"model,omitempty"`
-	IP     string `json:"ip,omitempty"`
-	Port   int    `json:"port,omitempty"`
+	Name     string   `json:"name"`
+	Home     string   `json:"home,omitempty"`
+	ID       string   `json:"id"`
+	Key      string   `json:"key"`
+	APIKey   string   `json:"apiKey"`
+	Kind     string   `json:"kind"` // "switch" or "switches"
+	Model    string   `json:"model,omitempty"`
+	Product  string   `json:"product,omitempty"`
+	UIID     int      `json:"uiid,omitempty"`
+	Link     string   `json:"link,omitempty"` // lan, cloud, remote
+	Online   bool     `json:"online"`
+	Parent   string   `json:"parent,omitempty"`
+	Channels int      `json:"channels,omitempty"`
+	Names    []string `json:"channelNames,omitempty"`
+	Traits   []string `json:"traits,omitempty"`
+	Switches []string `json:"switches,omitempty"`
+	Temp     string   `json:"temp,omitempty"`
+	Hum      string   `json:"hum,omitempty"`
+	IP       string   `json:"ip,omitempty"`
+	Port     int      `json:"port,omitempty"`
 }
 
 func StorePath() string {

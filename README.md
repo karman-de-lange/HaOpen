@@ -19,20 +19,25 @@ No third-party modules. Go standard library only.
 From this directory, so `data/` stays next to the source:
 
 ```bash
-go run ./cmd/haopen login
-go run ./cmd/haopen devices
-go run ./cmd/haopen on Yard
-go run ./cmd/haopen off Yard
-go run ./cmd/haopen on Yard 2
+go build -o haopen ./cmd/haopen
+./haopen login
+./haopen list
+./haopen Bedroom
+./haopen Bedroom on
+./haopen Bedroom off
+./haopen Bedroom white 40 80
+./haopen Outside on 2
 ```
 
-Channel numbers start at 1. If a plug does not answer discovery:
+`./haopen Bedroom` prints the device and the commands it accepts. Channel numbers start at 1. Brightness is 1 to 100. Warmth is 0 (cool) to 255, and only a white bulb has that command. If a plug does not answer discovery:
 
 ```bash
-go run ./cmd/haopen on Yard --ip 10.3.1.100
+./haopen Bedroom on --ip 10.3.1.100
 ```
 
-`login` asks for the eWeLink account and, the first time, an app id and app secret from [dev.ewelink.cc](https://dev.ewelink.cc). The password is not saved. The app id, token, and device keys go in `data/auth.json`.
+`login` asks for the app id and app secret from [dev.ewelink.cc](https://dev.ewelink.cc), then opens the eWeLink sign-in page. A Standard Role app cannot use password login. The redirect URL in that app must be exactly `http://127.0.0.1:18765/callback`. The password is not saved. The app id, token, and device keys go in `data/auth.json`.
+
+`list` reads every home on the account and says what each device is. The thing API returns only the current home unless a home is named, so the command asks for the home list first. A home with a device on this subnet is switched on the LAN. A home on another IP range did not answer discovery, so its commands go through the eWeLink cloud. A firmware version means it can be switched on the LAN. A button paired to another device cannot. A record with neither is a virtual switch that lives in the eWeLink app.
 
 The plugs and this machine must be on the same LAN. LAN control has to be enabled on the device in the eWeLink app.
 

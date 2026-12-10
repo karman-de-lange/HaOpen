@@ -25,11 +25,12 @@ Rules for working in this repo. Follow them.
 
 - `cmd/haopen` is the command. Keep prompts and argument parsing there.
 - `internal/ewelink` is the account, discovery, and LAN switch. Keep the protocol there.
-- Run and test from the repo root: `go run ./cmd/haopen`, `go test ./...`.
+- Run and test from the repo root: `go build -o haopen ./cmd/haopen`, `./haopen list`, `go test ./...`.
+- The command is device-first: `./haopen list`, `./haopen <device>`, `./haopen <device> on`.
 
 ## Do not
 
-- Paper over a missing device key or a failed LAN command by switching the plug through the cloud.
+- Paper over a missing device key or a failed LAN command by switching the plug through the cloud. A home with no device on this subnet is the exception: that home is controlled with POST /v2/device/thing/status. A home that already answered discovery stays on the LAN.
 - Copy another project's app id or app secret into this repo.
 - Add a second way to talk to the same plug.
 - Add features that were not asked for.

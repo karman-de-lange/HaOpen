@@ -65,30 +65,74 @@ func ScanLAN(timeout time.Duration) (map[string]Found, error) {
 }
 
 func SwitchLAN(d Device, on bool, outlet int) (string, error) {
+	command, data := controlPayload(d, on, outlet)
+	if err := postLAN(d, command, data); err != nil {
+		return "", err
+	}
+	return onOff(on), nil
+}
+
+// SetWhite turns a dual-white bulb on at a brightness and warmth.
+// Brightness is 1 to 100. Warmth is 0 to 255, cool to warm.
+func SetWhite(d Device, br, ct int) (string, error) {
+	data, err := whitePayload(d, br, ct)
+	if err != nil {
+		return "", err
+	}
+	if err := postLAN(d, "switch", data); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("white %d %d", br, ct), nil
+}
+
+func controlPayload(d Device, on bool, outlet int) (string, any) {
+	command := d.Kind
+	if command == "" {
+		command = "switch"
+	}
+	if command == "switches" || outlet > 0 {
+		return "switches", switchesBody{Switches: []outletState{{Switch: onOff(on), Outlet: outlet}}}
+	}
+	return "switch", switchBody{Switch: onOff(on)}
+}
+
+func whitePayload(d Device, br, ct int) (any, error) {
+	if !d.HasTrait("light") {
+		return nil, fmt.Errorf("%s has no brightness", d.Name)
+	}
+	if br < 1 || br > 100 {
+		return nil, fmt.Errorf("brightness is 1 to 100")
+	}
+	if ct < 0 || ct > 255 {
+		return nil, fmt.Errorf("warmth is 0 to 255")
+	}
+	return map[string]any{
+		"switch": "on",
+		"ltype":  "white",
+		"white":  map[string]int{"br": br, "ct": ct},
+	}, nil
+}
+
+func postLAN(d Device, command string, data any) error {
+	if err := d.RefuseLAN(); err != nil {
+		return err
+	}
 	if d.Key == "" {
-		return "", fmt.Errorf("%s has no device key, run haopen login again", d.Name)
+		return fmt.Errorf("%s has no device key, run haopen login again", d.Name)
 	}
 	if d.IP == "" {
-		return "", fmt.Errorf("%s is not visible on the LAN", d.Name)
+		if d.Link == "lan" && !d.Online {
+			return fmt.Errorf("%s is offline", d.Name)
+		}
+		return fmt.Errorf("%s is not visible on the LAN", d.Name)
 	}
 	port := d.Port
 	if port == 0 {
 		port = 8081
 	}
-	command := d.Kind
-	if command == "" {
-		command = "switch"
-	}
-	var data any
-	if command == "switches" || outlet > 0 {
-		command = "switches"
-		data = switchesBody{Switches: []outletState{{Switch: onOff(on), Outlet: outlet}}}
-	} else {
-		data = switchBody{Switch: onOff(on)}
-	}
 	enc, iv, err := encryptJSON(data, d.Key)
 	if err != nil {
-		return "", err
+		return err
 	}
 	payload := map[string]any{
 		"sequence":   fmt.Sprintf("%d", time.Now().UnixMilli()),
@@ -100,7 +144,7 @@ func SwitchLAN(d Device, on bool, outlet int) (string, error) {
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return "", err
+		return err
 	}
 	url := fmt.Sprintf("http://%s:%d/zeroconf/%s", d.IP, port, command)
 	var last error
@@ -110,7 +154,7 @@ func SwitchLAN(d Device, on bool, outlet int) (string, error) {
 		}
 		req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 		if err != nil {
-			return "", err
+			return err
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Connection", "close")
@@ -128,20 +172,14 @@ func SwitchLAN(d Device, on bool, outlet int) (string, error) {
 			IV    string `json:"iv"`
 		}
 		if err := json.Unmarshal(b, &resp); err != nil {
-			return "", fmt.Errorf("%s: %s", d.Name, bytes.TrimSpace(b))
+			return fmt.Errorf("%s: %s", d.Name, bytes.TrimSpace(b))
 		}
 		if resp.Error != 0 {
-			return "", fmt.Errorf("%s refused the command (%d)", d.Name, resp.Error)
+			return fmt.Errorf("%s refused the command (%d)", d.Name, resp.Error)
 		}
-		if resp.Data != "" && resp.IV != "" {
-			plain, err := decryptData(resp.Data, resp.IV, d.Key)
-			if err == nil {
-				return strings.TrimSpace(string(plain)), nil
-			}
-		}
-		return onOff(on), nil
+		return nil
 	}
-	return "", fmt.Errorf("%s: %w", d.Name, last)
+	return fmt.Errorf("%s: %w", d.Name, last)
 }
 
 func onOff(on bool) string {
