@@ -11,7 +11,7 @@ import (
 	"thingfabric.dev/go-fabric/contract"
 	"thingfabric.dev/go-fabric/device"
 
-	"haopen/internal/ewelink"
+	"keep/internal/ewelink"
 )
 
 const (

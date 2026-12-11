@@ -203,13 +203,13 @@ func (d Device) Send(s Store, p Payload) error {
 	case RouteOffline:
 		return fmt.Errorf("%s is offline", d.Name)
 	default:
-		return fmt.Errorf("%s has no route, run: haopen list", d.Name)
+		return fmt.Errorf("%s has no route, run: keep list", d.Name)
 	}
 }
 
 func postLAN(d Device, p Payload) error {
 	if d.Key == "" {
-		return fmt.Errorf("%s has no device key, run haopen login again", d.Name)
+		return fmt.Errorf("%s has no device key, run keep login again", d.Name)
 	}
 	if d.IP == "" {
 		return fmt.Errorf("%s is not visible on the LAN", d.Name)

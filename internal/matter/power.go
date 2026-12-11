@@ -18,7 +18,7 @@ var plugClass contract.MeasurementClass
 
 func init() {
 	var err error
-	plugClass, err = contract.RegisterMeasurementKind("haopen.plug", contract.MeasurementKind{
+	plugClass, err = contract.RegisterMeasurementKind("keep.plug", contract.MeasurementKind{
 		Name:        "Plug meter",
 		ClusterID:   0x0090,
 		Materialize: plugMeters,

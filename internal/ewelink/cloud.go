@@ -205,7 +205,7 @@ func doJSON(req *http.Request) (apiError, error) {
 		return apiError{}, err
 	}
 	if res.StatusCode == http.StatusUnauthorized {
-		return apiError{}, fmt.Errorf("eWeLink token expired, run: haopen login")
+		return apiError{}, fmt.Errorf("eWeLink token expired, run: keep login")
 	}
 	var out apiError
 	if err := json.Unmarshal(b, &out); err != nil {

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"haopen/internal/ewelink"
+	"keep/internal/ewelink"
 )
 
 const (

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"haopen/internal/ewelink"
+	"keep/internal/ewelink"
 )
 
 func TestCommandLines(t *testing.T) {
@@ -13,11 +13,11 @@ func TestCommandLines(t *testing.T) {
 		Traits: []string{"light"},
 	}
 	got := commandLines(light)
-	if len(got) != 3 || got[2] != "  haopen Bedroom white <brightness 1-100> <warmth 0-100>" {
+	if len(got) != 3 || got[2] != "  keep Bedroom white <brightness 1-100> <warmth 0-100>" {
 		t.Fatalf("%q", got)
 	}
 	pump := ewelink.Device{Name: "Main Pump (New)", Route: ewelink.RouteLAN, Channels: 1}
-	if commandLines(pump)[0] != `  haopen "Main Pump (New)" on` {
+	if commandLines(pump)[0] != `  keep "Main Pump (New)" on` {
 		t.Fatal(commandLines(pump))
 	}
 	four := ewelink.Device{
@@ -25,7 +25,7 @@ func TestCommandLines(t *testing.T) {
 		Names: []string{"a", "b", "c", "d"},
 	}
 	lines := commandLines(four)
-	if lines[0] != "  haopen Outside on <1-4>" || lines[1] != "  haopen Outside off <1-4>" {
+	if lines[0] != "  keep Outside on <1-4>" || lines[1] != "  keep Outside off <1-4>" {
 		t.Fatal(lines)
 	}
 	if len(lines) != 6 || lines[2] != "    1  a" {

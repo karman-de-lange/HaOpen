@@ -3,7 +3,7 @@ package matter
 import (
 	"unicode/utf8"
 
-	"haopen/internal/ewelink"
+	"keep/internal/ewelink"
 )
 
 // accessory is one Home endpoint backed by an eWeLink channel.

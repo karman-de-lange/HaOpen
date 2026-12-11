@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"thingfabric.dev/go-fabric/cluster/onoff"
+	basicdef "thingfabric.dev/go-fabric/cluster/spec/basicinformation"
 	bdbidef "thingfabric.dev/go-fabric/cluster/spec/bridgeddevicebasicinformation"
 	colorcontroldef "thingfabric.dev/go-fabric/cluster/spec/colorcontrol"
 	levelcontroldef "thingfabric.dev/go-fabric/cluster/spec/levelcontrol"
@@ -17,8 +18,9 @@ import (
 	"thingfabric.dev/go-fabric/datatype"
 	"thingfabric.dev/go-fabric/device"
 	"thingfabric.dev/go-fabric/node"
+	"thingfabric.dev/go-fabric/tlv"
 
-	"haopen/internal/ewelink"
+	"keep/internal/ewelink"
 )
 
 const fabricPath = "data/fabric.db"
@@ -37,6 +39,9 @@ func Serve(ctx context.Context, s ewelink.Store) error {
 	n, err := newHub(ctx, id, fabricPath)
 	if err != nil {
 		return err
+	}
+	if err := adoptName(ctx, n); err != nil {
+		fmt.Fprintf(os.Stderr, "bridge name: %v\n", err)
 	}
 	stop := func() {
 		_ = n.Stop(context.WithoutCancel(ctx))
@@ -58,7 +63,7 @@ func Serve(ctx context.Context, s ewelink.Store) error {
 	fmt.Printf("QR: %s\n", payload.QR)
 	if len(list) == 0 {
 		fmt.Println("No switches to bridge yet. The hub can still be added.")
-		fmt.Println("Run haopen login, then haopen serve again, to show the plugs.")
+		fmt.Println("Run keep login, then keep serve again, to show the plugs.")
 	} else {
 		fmt.Printf("Bridging %d.\n", len(list))
 		for _, a := range list {
@@ -84,18 +89,47 @@ func newHub(ctx context.Context, id Identity, path string) (*node.Node, error) {
 			Salt:            salt,
 		},
 		ProductDescription: node.ProductDescription{
-			Name:      "HaOpen",
+			Name:      "Keep",
 			VendorID:  datatype.VendorID(id.VendorID),
 			ProductID: id.ProductID,
 		},
 		BasicInformation: node.BasicInformation{
-			VendorName:   "HaOpen",
-			ProductName:  "HaOpen",
-			NodeLabel:    "HaOpen",
-			SerialNumber: "haopen",
+			VendorName:   "Keep",
+			ProductName:  "Keep",
+			NodeLabel:    "Keep",
+			SerialNumber: "keep",
 		},
 		Store: node.StorePath{Path: path},
 	})
+}
+
+// adoptName renames a bridge that was paired while the hub was called
+// HaOpen. A name written in the Home app is left as it is. The stored
+// label is restored over the config, so the config alone cannot do this.
+func adoptName(ctx context.Context, n *node.Node) error {
+	if n == nil || n.Root() == nil || n.Root().BasicInformation == nil {
+		return nil
+	}
+	v, ok := n.Root().BasicInformation.MatterRead(ctx, basicdef.AttrNodeLabel)
+	if !ok {
+		return nil
+	}
+	label, ok := nodeLabel(v)
+	if !ok || (label != "HaOpen" && label != "haopen") {
+		return nil
+	}
+	return n.SetNodeLabel(ctx, "Keep")
+}
+
+func nodeLabel(v any) (string, bool) {
+	switch s := v.(type) {
+	case string:
+		return s, true
+	case tlv.BoundedString:
+		return s.Value, true
+	default:
+		return "", false
+	}
 }
 
 func addAccessory(ctx context.Context, n *node.Node, b *bridge, a accessory) error {

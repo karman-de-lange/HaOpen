@@ -16,13 +16,15 @@ import (
 	"testing"
 	"time"
 
+	basicdef "thingfabric.dev/go-fabric/cluster/spec/basicinformation"
 	colorcontroldef "thingfabric.dev/go-fabric/cluster/spec/colorcontrol"
 	levelcontroldef "thingfabric.dev/go-fabric/cluster/spec/levelcontrol"
 	temperaturemeasurementdef "thingfabric.dev/go-fabric/cluster/spec/temperaturemeasurement"
 	"thingfabric.dev/go-fabric/contract"
 	"thingfabric.dev/go-fabric/device"
+	"thingfabric.dev/go-fabric/node"
 
-	"haopen/internal/ewelink"
+	"keep/internal/ewelink"
 )
 
 func TestPlugPowerStaysOnThatPlug(t *testing.T) {
@@ -619,4 +621,70 @@ func TestNodeAcceptsStoredIdentity(t *testing.T) {
 	if p.Passcode != id.Passcode || p.Discriminator != id.Discriminator || p.QR == "" || p.Manual == "" {
 		t.Fatalf("%+v", p)
 	}
+}
+
+func TestOldBridgeNameBecomesKeep(t *testing.T) {
+	id := Identity{
+		Passcode:      20202021,
+		Discriminator: 3840,
+		VendorID:      testVendorID,
+		ProductID:     testProductID,
+	}
+	path := filepath.Join(t.TempDir(), "fabric.db")
+	ctx := context.Background()
+	n, err := newHub(ctx, id, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.SetNodeLabel(ctx, "HaOpen"); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err = newHub(ctx, id, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readNodeLabel(t, n); got != "HaOpen" {
+		t.Fatalf("stored label %q", got)
+	}
+	if err := adoptName(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	if got := readNodeLabel(t, n); got != "Keep" {
+		t.Fatalf("renamed label %q", got)
+	}
+	if err := n.SetNodeLabel(ctx, "House"); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err = newHub(ctx, id, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Stop(context.Background()) })
+	if err := adoptName(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	if got := readNodeLabel(t, n); got != "House" {
+		t.Fatalf("custom label %q", got)
+	}
+}
+
+func readNodeLabel(t *testing.T, n *node.Node) string {
+	t.Helper()
+	v, ok := n.Root().BasicInformation.MatterRead(context.Background(), basicdef.AttrNodeLabel)
+	if !ok {
+		t.Fatal("node label missing")
+	}
+	label, ok := nodeLabel(v)
+	if !ok {
+		t.Fatalf("node label %T", v)
+	}
+	return label
 }

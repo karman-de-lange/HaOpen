@@ -10,7 +10,7 @@ import (
 	levelcontroldef "thingfabric.dev/go-fabric/cluster/spec/levelcontrol"
 	"thingfabric.dev/go-fabric/contract"
 
-	"haopen/internal/ewelink"
+	"keep/internal/ewelink"
 )
 
 func TestColourMapsOntoTheBulb(t *testing.T) {

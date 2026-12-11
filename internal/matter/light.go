@@ -10,7 +10,7 @@ import (
 	ccdef "thingfabric.dev/go-fabric/cluster/spec/colorcontrol"
 	"thingfabric.dev/go-fabric/device"
 
-	"haopen/internal/ewelink"
+	"keep/internal/ewelink"
 )
 
 // B02-BL is a warm-cool bulb, 6500 K down to 2700 K. Matter states that

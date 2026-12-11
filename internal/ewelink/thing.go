@@ -388,7 +388,7 @@ type Command struct {
 }
 
 // Commands are the actions a person can run. A button and a virtual switch
-// have none. Formatting the haopen line belongs in the command.
+// have none. Formatting the keep line belongs in the command.
 func (d Device) Commands() []Command {
 	switch d.Route {
 	case RouteButton, RouteVirtual:

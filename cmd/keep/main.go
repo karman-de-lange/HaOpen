@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"haopen/internal/ewelink"
-	"haopen/internal/matter"
+	"keep/internal/ewelink"
+	"keep/internal/matter"
 )
 
 func main() {
@@ -34,7 +34,7 @@ func main() {
 		usage()
 		return
 	case "on", "off":
-		err = fmt.Errorf("name the device first: haopen <device> %s", args[0])
+		err = fmt.Errorf("name the device first: keep <device> %s", args[0])
 	default:
 		err = cmdDevice(args)
 	}
@@ -45,15 +45,15 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `haopen switches stock eWeLink devices on the local network.
+	fmt.Fprintf(os.Stderr, `keep switches stock eWeLink devices on the local network.
 
-  haopen list
-  haopen <device>
-  haopen <device> on [channel]
-  haopen <device> off [channel]
-  haopen <device> white <brightness> <warmth>
-  haopen login
-  haopen serve
+  keep list
+  keep <device>
+  keep <device> on [channel]
+  keep <device> off [channel]
+  keep <device> white <brightness> <warmth>
+  keep login
+  keep serve
 
 Name a device to see the commands it accepts. Channel numbers start at 1.
 Brightness is 1 to 100. Warmth is 0 (warm) to 100 (cool), on a white bulb.
@@ -168,7 +168,7 @@ func cmdDevice(args []string) error {
 	}
 	s, err := ewelink.LoadStore()
 	if err != nil {
-		return fmt.Errorf("not signed in, run: haopen login")
+		return fmt.Errorf("not signed in, run: keep login")
 	}
 	d, err := findDevice(s.Devices, args[0])
 	if err != nil {
@@ -205,12 +205,12 @@ func commandLines(d ewelink.Device) []string {
 	for _, c := range cmds {
 		switch c.Name {
 		case "white":
-			lines = append(lines, fmt.Sprintf("  haopen %s white <brightness 1-100> <warmth 0-100>", name))
+			lines = append(lines, fmt.Sprintf("  keep %s white <brightness 1-100> <warmth 0-100>", name))
 		default:
 			if c.Channel {
-				lines = append(lines, fmt.Sprintf("  haopen %s %s <1-%d>", name, c.Name, d.Channels))
+				lines = append(lines, fmt.Sprintf("  keep %s %s <1-%d>", name, c.Name, d.Channels))
 			} else {
-				lines = append(lines, fmt.Sprintf("  haopen %s %s", name, c.Name))
+				lines = append(lines, fmt.Sprintf("  keep %s %s", name, c.Name))
 			}
 		}
 	}
@@ -232,7 +232,7 @@ func quoteArg(name string) string {
 func loadFresh() (ewelink.Store, error) {
 	s, err := ewelink.LoadStore()
 	if err != nil {
-		return ewelink.Store{}, fmt.Errorf("not signed in, run: haopen login")
+		return ewelink.Store{}, fmt.Errorf("not signed in, run: keep login")
 	}
 	if s.AT != "" {
 		if next, err := ewelink.RefreshDevices(s); err != nil {
@@ -331,10 +331,10 @@ func parseTail(args []string, d ewelink.Device) (outlet int, ip string, err erro
 		return 0, "", err
 	}
 	if len(pos) > 1 {
-		return 0, "", fmt.Errorf("usage: haopen %s on [channel]", d.Name)
+		return 0, "", fmt.Errorf("usage: keep %s on [channel]", d.Name)
 	}
 	if d.Channels > 1 && len(pos) == 0 {
-		return 0, "", fmt.Errorf("usage: haopen %s on <1-%d>", d.Name, d.Channels)
+		return 0, "", fmt.Errorf("usage: keep %s on <1-%d>", d.Name, d.Channels)
 	}
 	if len(pos) == 1 {
 		n, nerr := strconv.Atoi(pos[0])
@@ -355,7 +355,7 @@ func parseWhite(args []string) (br, ct int, ip string, err error) {
 		return 0, 0, "", err
 	}
 	if len(pos) != 2 {
-		return 0, 0, "", fmt.Errorf("usage: haopen <device> white <brightness 1-100> <warmth 0-100>")
+		return 0, 0, "", fmt.Errorf("usage: keep <device> white <brightness 1-100> <warmth 0-100>")
 	}
 	br, err = strconv.Atoi(pos[0])
 	if err != nil {
@@ -407,7 +407,7 @@ func findDevice(devices []ewelink.Device, name string) (ewelink.Device, error) {
 	if len(partial) > 1 {
 		return ewelink.Device{}, fmt.Errorf("%q matches more than one device", name)
 	}
-	return ewelink.Device{}, fmt.Errorf("no device %q, run: haopen list", name)
+	return ewelink.Device{}, fmt.Errorf("no device %q, run: keep list", name)
 }
 
 func ask(in *bufio.Reader, prompt string) (string, error) {

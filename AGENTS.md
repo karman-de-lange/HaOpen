@@ -23,11 +23,11 @@ Rules for working in this repo. Follow them.
 
 ## Layout
 
-- `cmd/haopen` is the command. Keep prompts and argument parsing there.
+- `cmd/keep` is the command. Keep prompts and argument parsing there.
 - `internal/ewelink` is the account, discovery, and LAN switch. Keep the protocol there.
 - `internal/matter` is the Apple Home speaker. Keep the Matter protocol there.
-- Run and test from the repo root: `go build -o haopen ./cmd/haopen`, `./haopen list`, `go test ./...`.
-- The command is device-first: `./haopen list`, `./haopen <device>`, `./haopen <device> on`.
+- Run and test from the repo root: `go build -o keep ./cmd/keep`, `./keep list`, `go test ./...`.
+- The command is device-first: `./keep list`, `./keep <device>`, `./keep <device> on`.
 
 ## Do not
 
