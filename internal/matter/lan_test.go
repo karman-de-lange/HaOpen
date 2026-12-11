@@ -17,6 +17,7 @@ import (
 	"thingfabric.dev/go-fabric/device"
 
 	"keep/internal/ewelink"
+	"keep/internal/reading"
 )
 
 func TestLANAdvertisementReachesHome(t *testing.T) {
@@ -62,9 +63,16 @@ func TestLANAdvertisementReachesHome(t *testing.T) {
 	if b.store.Devices[0].Route != ewelink.RouteLAN || b.store.Devices[0].IP != "10.3.1.118" {
 		t.Fatalf("route %s %s", b.store.Devices[0].Route, b.store.Devices[0].IP)
 	}
+	got := b.latest["p"]
+	if got.Switch == nil || !*got.Switch || got.Power == nil || got.Power.Watts == nil || *got.Power.Watts != 2 {
+		t.Fatalf("latest switch %v power %v", got.Switch, got.Power)
+	}
+	if got.Climate == nil || got.Climate.Celsius == nil || *got.Climate.Celsius != 21.5 {
+		t.Fatalf("latest climate %v", got.Climate)
+	}
 
 	again := b.absorbPlain("p", found, plain)
-	if len(again.switches) != 0 || len(again.power) != 0 || len(again.climate) != 0 || len(again.lights) != 0 {
+	if len(again) != 0 {
 		t.Fatalf("repeat %+v", again)
 	}
 
@@ -72,6 +80,9 @@ func TestLANAdvertisementReachesHome(t *testing.T) {
 	b.deliver(b.absorbPlain("p", ewelink.Found{IP: "10.3.1.118", Port: 8081, Raw: "off", IV: "iv2"}, `{"switch":"off"}`))
 	if !b.switches[0].srv.OnOff() || b.store.Devices[0].Switches[0] != "on" {
 		t.Fatal("a lan advert undid a home tap")
+	}
+	if got := b.latest["p"]; got.Switch == nil || !*got.Switch {
+		t.Fatal("quiet window stored the ignored switch")
 	}
 
 	button := ewelink.Device{ID: "btn", Route: ewelink.RouteButton}
@@ -101,7 +112,7 @@ func TestOlderSequenceDoesNotRewindTheLight(t *testing.T) {
 	}
 	stale := ewelink.Found{IP: "10.3.1.100", Port: 8081, Raw: "off", IV: "0", Seq: 190}
 	again := b.absorbPlain("bed", stale, `{"switch":"off"}`)
-	if len(again.switches) != 0 || !b.switches[0].srv.OnOff() || b.store.Devices[0].Switches[0] != "on" {
+	if len(again) != 0 || !b.switches[0].srv.OnOff() || b.store.Devices[0].Switches[0] != "on" {
 		t.Fatalf("older status rewound the tile: %+v store %v", again, b.store.Devices[0].Switches)
 	}
 	b.lanAt["bed"] = time.Now().Add(-seqHold - time.Second)
@@ -163,6 +174,258 @@ func TestCloudLeavesAFreshLANReading(t *testing.T) {
 	}
 	if b.store.Devices[0].Switches[0] != "off" || b.switches[0].srv.OnOff() {
 		t.Fatalf("stale switch store %v home %v", b.store.Devices[0].Switches, b.switches[0].srv.OnOff())
+	}
+}
+
+func TestStaleCloudDoesNotReplaceALANReading(t *testing.T) {
+	dev := ewelink.Device{
+		ID: "p", Name: "Plug", UIID: 190, Key: "k",
+		Route: ewelink.RouteCloud, Channels: 1,
+		Traits:   []string{"switch", "power"},
+		Switches: []string{"off"},
+	}
+	b := &bridge{store: ewelink.Store{Devices: []ewelink.Device{dev}}}
+	if _, err := openAccessory(context.Background(), b, accessory{
+		Key: "p/0", Name: "Plug", Vendor: "Sonoff", Outlet: 0, Device: dev,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cloudW := 9.0
+	batch := b.cloudUpdates([]ewelink.Device{{
+		ID: "p", Switches: []string{"off"},
+		Meters: []ewelink.Meter{{Watts: &cloudW}},
+	}})
+	if len(batch) == 0 {
+		t.Fatal("no cloud batch")
+	}
+	b.deliver(b.absorbPlain("p", ewelink.Found{IP: "10.3.1.118", Port: 8081, Raw: "lan", IV: "iv"}, `{"switch":"on","power":200}`))
+	if !b.switches[0].srv.OnOff() || b.store.Devices[0].Switches[0] != "on" {
+		t.Fatal("lan switch")
+	}
+	b.applyReadings(batch)
+	if !b.switches[0].srv.OnOff() || b.store.Devices[0].Switches[0] != "on" {
+		t.Fatalf("stale cloud undid the switch store %v home %v", b.store.Devices[0].Switches, b.switches[0].srv.OnOff())
+	}
+	got := b.latest["p"]
+	if got.Switch == nil || !*got.Switch {
+		t.Fatalf("latest switch %v", got.Switch)
+	}
+	if got.Power == nil || got.Power.Watts == nil || *got.Power.Watts != 2 {
+		t.Fatalf("latest power %v", got.Power)
+	}
+}
+
+func TestStaleCloudDrawsPowerTheSwitchAdvertLeftAlone(t *testing.T) {
+	old := 1.0
+	dev := ewelink.Device{
+		ID: "p", Name: "Plug", UIID: 190, Key: "k",
+		Route: ewelink.RouteCloud, Channels: 1,
+		Traits:   []string{"switch", "power"},
+		Switches: []string{"off"},
+		Meters:   []ewelink.Meter{{Watts: &old}},
+	}
+	b := &bridge{store: ewelink.Store{Devices: []ewelink.Device{dev}}}
+	if _, err := openAccessory(context.Background(), b, accessory{
+		Key: "p/0", Name: "Plug", Vendor: "Sonoff", Outlet: 0, Device: dev,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var powerN int
+	b.meters[0].OnMatterValueChanged(func() { powerN++ })
+	cloudW := 9.0
+	batch := b.cloudUpdates([]ewelink.Device{{
+		ID: "p", Switches: []string{"off"},
+		Meters: []ewelink.Meter{{Watts: &cloudW}},
+	}})
+	if powerN != 0 {
+		t.Fatalf("cloud copy poked %d", powerN)
+	}
+	b.deliver(b.absorbPlain("p", ewelink.Found{IP: "10.3.1.118", Port: 8081, Raw: "sw", IV: "iv"}, `{"switch":"on"}`))
+	if powerN != 0 {
+		t.Fatalf("switch advert poked power %d", powerN)
+	}
+	if !b.switches[0].srv.OnOff() {
+		t.Fatal("lan switch")
+	}
+	b.applyReadings(batch)
+	if !b.switches[0].srv.OnOff() || b.store.Devices[0].Switches[0] != "on" {
+		t.Fatalf("stale cloud undid the switch store %v home %v", b.store.Devices[0].Switches, b.switches[0].srv.OnOff())
+	}
+	if powerN != 1 {
+		t.Fatalf("power notifications %d", powerN)
+	}
+	if got, ok := b.meters[0].ActivePower(); !ok || got != 9 {
+		t.Fatalf("tile watts %v %v", got, ok)
+	}
+	got := b.latest["p"]
+	if got.Switch == nil || !*got.Switch {
+		t.Fatalf("latest switch %v", got.Switch)
+	}
+	if got.Power == nil || got.Power.Watts == nil || *got.Power.Watts != 9 {
+		t.Fatalf("latest power %v", got.Power)
+	}
+}
+
+func TestStaleCloudDrawsPowerAfterARepeatAdvert(t *testing.T) {
+	old := 1.0
+	dev := ewelink.Device{
+		ID: "p", Name: "Plug", UIID: 190, Key: "k",
+		Route: ewelink.RouteCloud, Channels: 1,
+		Traits:   []string{"switch", "power"},
+		Switches: []string{"off"},
+		Meters:   []ewelink.Meter{{Watts: &old}},
+	}
+	b := &bridge{store: ewelink.Store{Devices: []ewelink.Device{dev}}}
+	if _, err := openAccessory(context.Background(), b, accessory{
+		Key: "p/0", Name: "Plug", Vendor: "Sonoff", Outlet: 0, Device: dev,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var powerN int
+	b.meters[0].OnMatterValueChanged(func() { powerN++ })
+	found := ewelink.Found{IP: "10.3.1.118", Port: 8081, Raw: "body", IV: "iv"}
+	b.deliver(b.absorbPlain("p", found, `{"switch":"on","power":200}`))
+	if !b.switches[0].srv.OnOff() || powerN != 1 {
+		t.Fatalf("lan home %v pokes %d", b.switches[0].srv.OnOff(), powerN)
+	}
+	b.lanAt["p"] = time.Now().Add(-lanFreshFor - time.Second)
+	cloudW := 9.0
+	batch := b.cloudUpdates([]ewelink.Device{{
+		ID: "p", Switches: []string{"off"},
+		Meters: []ewelink.Meter{{Watts: &cloudW}},
+	}})
+	again := b.absorbPlain("p", found, `{"switch":"on","power":200}`)
+	if len(again) != 0 {
+		t.Fatalf("repeat %+v", again)
+	}
+	b.applyReadings(batch)
+	if !b.switches[0].srv.OnOff() || b.store.Devices[0].Switches[0] != "on" {
+		t.Fatalf("repeat let the cloud switch through store %v home %v", b.store.Devices[0].Switches, b.switches[0].srv.OnOff())
+	}
+	if powerN != 2 {
+		t.Fatalf("power notifications %d", powerN)
+	}
+	if got, ok := b.meters[0].ActivePower(); !ok || got != 9 {
+		t.Fatalf("tile watts %v %v", got, ok)
+	}
+	got := b.latest["p"]
+	if got.Switch == nil || !*got.Switch {
+		t.Fatalf("latest switch %v", got.Switch)
+	}
+	if got.Power == nil || got.Power.Watts == nil || *got.Power.Watts != 9 {
+		t.Fatalf("latest power %v", got.Power)
+	}
+}
+
+func TestStaleCloudLevelWaitsForTheSlider(t *testing.T) {
+	br, ct := 40, 10
+	dev := ewelink.Device{
+		ID: "bed", Name: "Bedroom", UIID: 135,
+		Route: ewelink.RouteCloud, Channels: 1, Traits: []string{"light"},
+		Switches: []string{"on"}, Brightness: &br, Warmth: &ct,
+	}
+	b := &bridge{store: ewelink.Store{Devices: []ewelink.Device{dev}}}
+	if _, err := openAccessory(context.Background(), b, accessory{
+		Key: "bed/0", Name: "Bedroom", Vendor: "Sonoff", Outlet: 0, On: true, Light: true, Device: dev,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b.applyReading(reading.Update{ID: "bed", Level: &reading.Level{Brightness: &br, Warmth: &ct}})
+	cloudBr, cloudCt := 5, 80
+	batch := b.cloudUpdates([]ewelink.Device{{
+		ID: "bed", Switches: []string{"on"},
+		Brightness: &cloudBr, Warmth: &cloudCt,
+	}})
+	if len(batch) == 0 {
+		t.Fatal("no cloud level")
+	}
+	b.touchLAN("bed")
+	order := b.deviceOrder("bed")
+	order.Lock()
+	b.applyReadings(batch)
+	if b.lights[0].bulb.br != 40 || b.lights[0].bulb.ct != 10 {
+		t.Fatalf("slider moved during the command %d %d", b.lights[0].bulb.br, b.lights[0].bulb.ct)
+	}
+	got := b.latest["bed"]
+	if got.Level == nil || got.Level.Brightness == nil || *got.Level.Brightness != 40 || got.Level.Warmth == nil || *got.Level.Warmth != 10 {
+		t.Fatalf("busy command stored the cloud level %v", got.Level)
+	}
+	order.Unlock()
+	b.applyReadings(batch)
+	if b.lights[0].bulb.br != 5 || b.lights[0].bulb.ct != 80 {
+		t.Fatalf("slider after the command %d %d", b.lights[0].bulb.br, b.lights[0].bulb.ct)
+	}
+	got = b.latest["bed"]
+	if got.Level == nil || got.Level.Brightness == nil || *got.Level.Brightness != 5 || got.Level.Warmth == nil || *got.Level.Warmth != 80 {
+		t.Fatalf("latest after the command %v", got.Level)
+	}
+}
+
+func TestLatestMergeLeavesUnsetFields(t *testing.T) {
+	on := true
+	w := 2.0
+	c := 21.5
+	dev := ewelink.Device{
+		ID: "p", Name: "Plug", UIID: 190, Channels: 1,
+		Switches: []string{"on"},
+	}
+	b := &bridge{store: ewelink.Store{Devices: []ewelink.Device{dev}}}
+	if _, err := openAccessory(context.Background(), b, accessory{
+		Key: "p/0", Name: "Plug", Vendor: "Sonoff", Outlet: 0, On: true, Device: dev,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b.applyReading(reading.Update{
+		ID:      "p",
+		Switch:  &on,
+		Power:   &reading.Power{Watts: &w},
+		Climate: &reading.Climate{Celsius: &c},
+	})
+	full := b.latest["p"]
+	if full.Switch == nil || full.Power == nil || full.Climate == nil {
+		t.Fatalf("full %+v", full)
+	}
+	off := false
+	b.applyReading(reading.Update{ID: "p", Switch: &off})
+	got := b.latest["p"]
+	if got.Power != full.Power || got.Climate != full.Climate {
+		t.Fatal("partial switch replaced power or climate")
+	}
+	if got.Switch == nil || *got.Switch || b.switches[0].srv.OnOff() {
+		t.Fatal("switch was not stored")
+	}
+	sw := got.Switch
+	w2 := 5.0
+	b.applyReading(reading.Update{ID: "p", Power: &reading.Power{Watts: &w2}})
+	got = b.latest["p"]
+	if got.Switch != sw || got.Climate != full.Climate {
+		t.Fatal("partial power replaced switch or climate")
+	}
+	if got.Power == nil || got.Power.Watts == nil || *got.Power.Watts != 5 {
+		t.Fatalf("power %v", got.Power)
+	}
+	b.applyReading(reading.Update{ID: "p", Switch: &on})
+	if !b.switches[0].srv.OnOff() || b.store.Devices[0].Switches[0] != "on" {
+		t.Fatal("did not turn back on")
+	}
+	held := b.latest["p"].Switch
+	b.applyReading(reading.Update{ID: "p", Power: &reading.Power{Watts: &w2}})
+	if b.latest["p"].Switch != held {
+		t.Fatal("nil switch replaced the stored switch")
+	}
+	if !b.switches[0].srv.OnOff() || b.store.Devices[0].Switches[0] != "on" {
+		t.Fatal("nil switch adopted off")
+	}
+	b.applyReading(reading.Update{ID: "gang", Outlet: 0, Switch: &on})
+	b.applyReading(reading.Update{ID: "gang", Outlet: 1, Switch: &off})
+	if g := b.latest["gang"]; g.Switch == nil || !*g.Switch || g.Outlet != 0 {
+		t.Fatalf("outlet 0 %+v", g)
+	}
+	if g := b.latest["gang/1"]; g.Switch == nil || *g.Switch || g.Outlet != 1 {
+		t.Fatalf("outlet 1 %+v", g)
+	}
+	if _, ok := b.latest["gang/0"]; ok {
+		t.Fatal("outlet 0 stored under gang/0")
 	}
 }
 
@@ -289,15 +552,18 @@ func TestWebBrightnessReachesHome(t *testing.T) {
 	if !b.switches[0].srv.OnOff() {
 		t.Fatal("the tile is off")
 	}
+	if brt, warm := storedLevel(t, b, "bed"); brt != 40 || warm != 10 {
+		t.Fatalf("latest level %d %d", brt, warm)
+	}
 	noCommand()
 
 	again := b.absorbPlain("bed", found("bright", 191), plain)
-	if len(again.lights) != 0 || notes != 1 {
+	if len(again) != 0 || notes != 1 {
 		t.Fatalf("repeat notes %+v count %d", again, notes)
 	}
 
 	stale := b.absorbPlain("bed", found("old", 190), `{"ltype":"nightLight","nightLight":{"br":5,"ct":0}}`)
-	if len(stale.lights) != 0 || currentLevel(t, d) != brightnessToLevel(40) {
+	if len(stale) != 0 || currentLevel(t, d) != brightnessToLevel(40) {
 		t.Fatalf("older brightness rewound the slider: %+v", stale)
 	}
 
@@ -308,11 +574,17 @@ func TestWebBrightnessReachesHome(t *testing.T) {
 	if currentLevel(t, d) != brightnessToLevel(40) || notes != 1 {
 		t.Fatalf("a brightness advert arrived during a command, level %d notes %d", currentLevel(t, d), notes)
 	}
+	if brt, warm := storedLevel(t, b, "bed"); brt != 40 || warm != 10 {
+		t.Fatalf("busy command stored level %d %d", brt, warm)
+	}
 	noCommand()
 
 	b.deliver(b.absorbPlain("bed", found("after", 193), `{"ltype":"nightLight","nightLight":{"br":60,"ct":10}}`))
 	if currentLevel(t, d) != brightnessToLevel(60) || notes != 2 {
 		t.Fatalf("later brightness level %d notes %d", currentLevel(t, d), notes)
+	}
+	if brt, warm := storedLevel(t, b, "bed"); brt != 60 || warm != 10 {
+		t.Fatalf("latest after the advert %d %d", brt, warm)
 	}
 	noCommand()
 
@@ -320,6 +592,9 @@ func TestWebBrightnessReachesHome(t *testing.T) {
 	b.deliver(b.absorbPlain("bed", found("quiet", 194), `{"ltype":"nightLight","nightLight":{"br":30,"ct":10}}`))
 	if currentLevel(t, d) != brightnessToLevel(60) {
 		t.Fatalf("quiet brightness moved the slider to %d", currentLevel(t, d))
+	}
+	if brt, warm := storedLevel(t, b, "bed"); brt != 60 || warm != 10 {
+		t.Fatalf("quiet window stored level %d %d", brt, warm)
 	}
 	noCommand()
 
@@ -388,6 +663,15 @@ func TestCloudBrightnessReachesHome(t *testing.T) {
 	if got := colorcontroldef.Wrap(kitDev.Server(colorcontroldef.ClusterID)).Get().ColorTemperatureMireds; got != warmthToMireds(80) {
 		t.Fatalf("kitchen colour %d", got)
 	}
+}
+
+func storedLevel(t *testing.T, b *bridge, id string) (int, int) {
+	t.Helper()
+	lv := b.latest[id].Level
+	if lv == nil || lv.Brightness == nil || lv.Warmth == nil {
+		t.Fatalf("latest level %v", lv)
+	}
+	return *lv.Brightness, *lv.Warmth
 }
 
 func currentLevel(t *testing.T, d *device.Device) uint8 {

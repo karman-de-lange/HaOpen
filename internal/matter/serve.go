@@ -21,6 +21,7 @@ import (
 	"thingfabric.dev/go-fabric/tlv"
 
 	"keep/internal/ewelink"
+	"keep/internal/reading"
 )
 
 const fabricPath = "data/fabric.db"
@@ -28,7 +29,9 @@ const fabricPath = "data/fabric.db"
 // Serve advertises this hub and bridges the eWeLink switches into it.
 // The setup code comes from data/matter.json. Commissioning is kept in
 // data/fabric.db, so a restart does not make Home ask for the code again.
-func Serve(ctx context.Context, s ewelink.Store) error {
+// readings is the bus: eWeLink and the caller both send on it, and one
+// loop draws the tiles.
+func Serve(ctx context.Context, s ewelink.Store, readings chan reading.Update) error {
 	id, err := LoadOrCreate()
 	if err != nil {
 		return err
@@ -75,16 +78,15 @@ func Serve(ctx context.Context, s ewelink.Store) error {
 		stop()
 		return err
 	}
+	b.gx = gx
 	fmt.Println("Victron GX")
-	fmt.Println("  Solar")
-	fmt.Println("  House")
-	fmt.Println("  Battery")
-	fmt.Println("  Grid")
-	fmt.Println("  Inverter overload")
+	for _, tile := range vxTiles {
+		fmt.Printf("  %s\n", tile.name)
+	}
 	fmt.Println("Leave this running. Home app, Add Accessory, More options, then enter the setup code.")
-	go b.watch(ctx)
-	go b.followLAN(ctx)
-	go gx.run(ctx)
+	go b.watch(ctx, readings)
+	go b.followLAN(ctx, readings)
+	go b.runReadings(ctx, readings)
 	return n.Run(ctx)
 }
 
@@ -280,6 +282,11 @@ type bridge struct {
 	lanTxt map[string]string
 	// lanSeq is the newest advertisement sequence applied for that device.
 	lanSeq map[string]int64
+	// gx is the Victron tiles. Nil in a test that only bridges plugs.
+	gx *gx
+	// latest is the newest reading for each id. A later output can start
+	// from it. Nil fields were not in that update.
+	latest map[string]reading.Update
 }
 
 type switchView struct {

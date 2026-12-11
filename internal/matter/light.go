@@ -182,24 +182,26 @@ func (b *bridge) noteLight(id string, lamp *bulb, d *device.Device) {
 // showLight copies a brightness or warmth that arrived outside Home onto
 // the sliders. It does not send anything to the bulb. A Home drag holds
 // the device, and that reading is left alone so the drag is not undone.
-func (b *bridge) showLight(id string) {
+// False means the slider was not updated, including when a command still
+// holds the order lock. holdSwitch runs only after that command returns.
+func (b *bridge) showLight(id string) bool {
 	if b == nil || id == "" {
-		return
+		return false
 	}
 	order := b.deviceOrder(id)
 	if !order.TryLock() {
-		return
+		return false
 	}
 	defer order.Unlock()
 	b.mu.Lock()
 	if b.switchHeld(id, time.Now()) {
 		b.mu.Unlock()
-		return
+		return false
 	}
 	dev, ok := deviceByID(b.store.Devices, id)
 	if !ok {
 		b.mu.Unlock()
-		return
+		return false
 	}
 	var view lightView
 	found := false
@@ -212,7 +214,7 @@ func (b *bridge) showLight(id string) {
 	}
 	if !found {
 		b.mu.Unlock()
-		return
+		return false
 	}
 	br, ct := view.bulb.br, view.bulb.ct
 	brChanged, ctChanged := false, false
@@ -236,4 +238,5 @@ func (b *bridge) showLight(id string) {
 			ColorTemperatureMireds: warmthToMireds(ct),
 		})
 	}
+	return true
 }

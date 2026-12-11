@@ -14,6 +14,8 @@ import (
 
 	"keep/internal/ewelink"
 	"keep/internal/matter"
+	"keep/internal/reading"
+	"keep/internal/victron"
 )
 
 func main() {
@@ -87,7 +89,9 @@ func cmdServe() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return matter.Serve(ctx, s)
+	updates := make(chan reading.Update, 64)
+	go victron.Poll(ctx, victron.Addr, updates)
+	return matter.Serve(ctx, s, updates)
 }
 
 func cmdLogin() error {

@@ -16,7 +16,7 @@ Rules for working in this repo. Follow them.
 - Each link keeps its own protocol. Do not force one protocol onto a link it does not fit.
   - Apple TV: Matter, through `thingfabric.dev/go-fabric`. `internal/matter` prints the setup code and bridges the eWeLink switches. No Bluetooth radio.
   - Stock Sonoff: eWeLink LAN. That code is `internal/ewelink`.
-  - Victron GX: Modbus TCP reads in `internal/victron`. Home shows solar, house, battery, and grid watts. An inverter overload is a critical alert. Do not write a GX register until a setting is named.
+  - Victron GX: Modbus TCP reads in `internal/victron`. The poll publishes one reading. Home draws solar, house, battery, and grid watts from that reading and does not import the GX. A warning stays a warning. Only an inverter alarm raises the critical alert. Do not write a GX register until a setting is named.
   - `motioncamotion`: a LAN HTTP POST, later. Leave the camera as a stub until asked.
 - iHost is a last-resort Zigbee driver, not part of the core.
 - Rules (person on a camera, empty tank runs the pump) live in Go when they are added. The pump gets a maximum run time.
@@ -26,8 +26,9 @@ Rules for working in this repo. Follow them.
 
 - `cmd/keep` is the command. Keep prompts and argument parsing there.
 - `internal/ewelink` is the account, discovery, and LAN switch. Keep the protocol there.
-- `internal/matter` is the Apple Home speaker. Keep the Matter protocol there.
-- `internal/victron` reads the GX. Keep Modbus there. It has no write function.
+- `internal/matter` is the Apple Home speaker. It draws tiles from readings. Keep the Matter protocol there.
+- `internal/victron` reads the GX and publishes readings. Keep Modbus there. It has no write function.
+- `internal/reading` is that reading: one update, nil fields not in this update.
 - Run and test from the repo root: `go build -o keep ./cmd/keep`, `./keep list`, `go test ./...`.
 - The command is device-first: `./keep list`, `./keep <device>`, `./keep <device> on`.
 

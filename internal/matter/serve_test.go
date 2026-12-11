@@ -25,6 +25,7 @@ import (
 	"thingfabric.dev/go-fabric/node"
 
 	"keep/internal/ewelink"
+	"keep/internal/reading"
 )
 
 func TestPlugPowerStaysOnThatPlug(t *testing.T) {
@@ -414,7 +415,7 @@ func TestSubscriptionAndPoll(t *testing.T) {
 		t.Helper()
 		done := make(chan struct{})
 		go func() {
-			br.watch(context.Background())
+			br.watch(context.Background(), make(chan reading.Update, 1))
 			close(done)
 		}()
 		select {

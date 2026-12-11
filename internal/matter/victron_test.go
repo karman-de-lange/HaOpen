@@ -13,7 +13,7 @@ import (
 	"thingfabric.dev/go-fabric/contract"
 	"thingfabric.dev/go-fabric/device"
 
-	"keep/internal/victron"
+	"keep/internal/reading"
 )
 
 func TestVictronTiles(t *testing.T) {
@@ -61,17 +61,19 @@ func TestVictronTiles(t *testing.T) {
 		t.Fatalf("alarm starts at %d", got)
 	}
 
-	g.apply(victron.Snapshot{
-		SolarW: 1125, SolarOK: true,
-		HouseW: 1144, HouseOK: true,
-		GridOK:   true,
-		BatteryW: -509, BatteryOK: true,
-		Volts: 54.7, VoltsOK: true,
-		Amps: -9.3, AmpsOK: true,
-		Soc: 100, SocOK: true,
-		State: 2, StateOK: true,
-		OverloadOK: true,
+	solar, house, grid, batW := 1125.0, 1144.0, 0.0, -509.0
+	volts, amps := 54.7, -9.3
+	soc, state := 100, 2
+	warn, crit, okSev := reading.AlarmWarning, reading.AlarmCritical, reading.AlarmOK
+	g.apply(reading.Update{ID: reading.IDSolar, Power: &reading.Power{Watts: &solar}})
+	g.apply(reading.Update{ID: reading.IDHouse, Power: &reading.Power{Watts: &house}})
+	g.apply(reading.Update{ID: reading.IDGrid, Power: &reading.Power{Watts: &grid}})
+	g.apply(reading.Update{
+		ID:      reading.IDBattery,
+		Power:   &reading.Power{Watts: &batW, Volts: &volts, Amps: &amps},
+		Battery: &reading.Battery{Percent: &soc, State: &state},
 	})
+	g.apply(reading.Update{ID: reading.IDOverload, Alarm: &okSev})
 	want := []int64{1125000, 1144000, -509000, 0}
 	for i, w := range want {
 		if got := activeMilliWatts(t, g.meters[i]); got != w {
@@ -83,6 +85,12 @@ func TestVictronTiles(t *testing.T) {
 	}
 	if got, ok := g.meters[2].Current(); !ok || got != -9300 {
 		t.Fatalf("battery current %v %v", got, ok)
+	}
+	if g.meters[2].MatterElectricalCurrent() != contract.WiredCurrentDC {
+		t.Fatal("battery current is not DC")
+	}
+	if g.meters[0].MatterElectricalCurrent() != contract.WiredCurrentAC {
+		t.Fatal("solar current is not AC")
 	}
 	if got := smokeState(t, smoke); got != uint8(smokedef.AlarmStateNormal) {
 		t.Fatalf("clear overload raised %d", got)
@@ -98,25 +106,129 @@ func TestVictronTiles(t *testing.T) {
 		t.Fatalf("charge %v", st.BatChargeState)
 	}
 
-	g.apply(victron.Snapshot{Overload: true, OverloadOK: true, SolarW: 1125, SolarOK: true})
+	// Warning is not a critical alert. Only alarm (2) raises the tile.
+	g.apply(reading.Update{ID: reading.IDOverload, Alarm: &warn})
+	if got := smokeState(t, smoke); got != uint8(smokedef.AlarmStateNormal) {
+		t.Fatalf("warning raised %d", got)
+	}
+	g.apply(reading.Update{ID: reading.IDOverload, Alarm: &crit, Power: &reading.Power{Watts: &solar}})
 	if got := smokeState(t, smoke); got != uint8(smokedef.AlarmStateCritical) {
 		t.Fatalf("overload %d", got)
 	}
-	g.apply(victron.Snapshot{OverloadOK: true, SolarOK: true})
+	g.apply(reading.Update{ID: reading.IDOverload, Alarm: &okSev})
+	g.apply(reading.Update{ID: reading.IDSolar, Power: &reading.Power{Watts: &solar}})
 	if got := smokeState(t, smoke); got != uint8(smokedef.AlarmStateNormal) {
 		t.Fatalf("cleared %d", got)
 	}
 	// A missed alarm register must not clear an alarm that is still true,
-	// and a warning must not raise one.
-	g.apply(victron.Snapshot{Overload: true, OverloadOK: true})
-	g.apply(victron.Snapshot{SolarOK: true})
+	// and a warning must not raise one. Warning does clear a real alarm:
+	// the register is no longer alarm.
+	g.apply(reading.Update{ID: reading.IDOverload, Alarm: &crit})
+	g.apply(reading.Update{ID: reading.IDSolar, Power: &reading.Power{Watts: &solar}})
 	if got := smokeState(t, smoke); got != uint8(smokedef.AlarmStateCritical) {
 		t.Fatalf("blip cleared the alarm to %d", got)
 	}
-	g.apply(victron.Snapshot{OverloadOK: true})
+	g.apply(reading.Update{ID: reading.IDOverload, Alarm: &warn})
+	if got := smokeState(t, smoke); got != uint8(smokedef.AlarmStateNormal) {
+		t.Fatalf("warning left the alarm at %d", got)
+	}
+	g.apply(reading.Update{ID: reading.IDOverload, Alarm: &crit})
+	g.apply(reading.Update{ID: reading.IDOverload})
+	if got := smokeState(t, smoke); got != uint8(smokedef.AlarmStateCritical) {
+		t.Fatalf("unknown overload changed the alarm to %d", got)
+	}
+	g.apply(reading.Update{ID: reading.IDOverload, Alarm: &okSev})
 	if got := smokeState(t, smoke); got != uint8(smokedef.AlarmStateNormal) {
 		t.Fatalf("alarm stayed at %d after the register cleared", got)
 	}
+
+	g.apply(reading.Update{ID: reading.IDOverload, Alarm: &crit})
+	g.apply(reading.Update{ID: reading.IDBattery, Power: &reading.Power{}})
+	assertElectricalBlank(t, g.meters[2])
+	st = g.battery.Get()
+	if st.BatPercentRemaining == nil || *st.BatPercentRemaining != 200 {
+		t.Fatalf("blank cleared percent %v", st.BatPercentRemaining)
+	}
+	if got := smokeState(t, smoke); got != uint8(smokedef.AlarmStateCritical) {
+		t.Fatalf("blank cleared the alarm to %d", got)
+	}
+	// One update names one id. The nil power is the battery tile; the
+	// alarm change is the smoke tile. Neither may refill the blank watts.
+	g.apply(reading.Update{ID: reading.IDBattery})
+	g.apply(reading.Update{ID: reading.IDOverload, Alarm: &okSev})
+	assertElectricalBlank(t, g.meters[2])
+	if got := smokeState(t, smoke); got != uint8(smokedef.AlarmStateNormal) {
+		t.Fatalf("alarm stayed %d", got)
+	}
+	g.apply(reading.Update{ID: reading.IDBattery, Power: &reading.Power{Watts: &batW, Volts: &volts, Amps: &amps}})
+	if got := activeMilliWatts(t, g.meters[2]); got != -509000 {
+		t.Fatalf("watts did not return: %d", got)
+	}
+	g.apply(reading.Update{ID: reading.IDBattery})
+	if got := activeMilliWatts(t, g.meters[2]); got != -509000 {
+		t.Fatalf("nil power cleared watts to %d", got)
+	}
+
+	charging := 1
+	idle := 0
+	pct150, pct99, pct50 := 150, 99, 50
+	g.apply(reading.Update{ID: reading.IDBattery, Battery: &reading.Battery{Percent: &pct150, State: &charging}})
+	st = g.battery.Get()
+	if st.BatChargeState != psdef.BatChargeStateIsCharging || st.BatPercentRemaining == nil || *st.BatPercentRemaining != 200 {
+		t.Fatalf("charging %v percent %v", st.BatChargeState, st.BatPercentRemaining)
+	}
+	g.apply(reading.Update{ID: reading.IDBattery, Battery: &reading.Battery{Percent: &pct99, State: &idle}})
+	st = g.battery.Get()
+	if st.BatChargeState != psdef.BatChargeStateIsAtFullCharge {
+		t.Fatalf("full %v", st.BatChargeState)
+	}
+	g.apply(reading.Update{ID: reading.IDBattery, Battery: &reading.Battery{Percent: &pct50, State: &idle}})
+	st = g.battery.Get()
+	if st.BatChargeState != psdef.BatChargeStateIsNotCharging || st.BatPercentRemaining == nil || *st.BatPercentRemaining != 100 {
+		t.Fatalf("idle %v percent %v", st.BatChargeState, st.BatPercentRemaining)
+	}
+	if got := activeMilliWatts(t, g.meters[2]); got != -509000 {
+		t.Fatalf("charge update cleared watts to %d", got)
+	}
+}
+
+func assertElectricalBlank(t *testing.T, m *gxMeter) {
+	t.Helper()
+	if _, ok := m.ActivePower(); ok {
+		t.Fatal("active power still ok")
+	}
+	if _, ok := m.Voltage(); ok {
+		t.Fatal("voltage still ok")
+	}
+	if _, ok := m.Current(); ok {
+		t.Fatal("current still ok")
+	}
+	for _, srv := range plugMeters(m, contract.MeasurementContext{}) {
+		if srv.MatterDescribe().ID != epmdef.ClusterID {
+			continue
+		}
+		for _, pair := range []struct {
+			name string
+			read func() (any, bool)
+		}{
+			{"power", func() (any, bool) {
+				return srv.MatterRead(context.Background(), epmdef.AttrActivePower)
+			}},
+			{"voltage", func() (any, bool) {
+				return srv.MatterRead(context.Background(), epmdef.AttrVoltage)
+			}},
+			{"current", func() (any, bool) {
+				return srv.MatterRead(context.Background(), epmdef.AttrActiveCurrent)
+			}},
+		} {
+			v, ok := pair.read()
+			if !ok || v != nil {
+				t.Fatalf("%s (%v, %v), want null", pair.name, v, ok)
+			}
+		}
+		return
+	}
+	t.Fatal("no power cluster")
 }
 
 func activeMilliWatts(t *testing.T, m *gxMeter) int64 {

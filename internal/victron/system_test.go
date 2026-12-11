@@ -87,28 +87,28 @@ func TestUnavailablePowerIsNotMinusOne(t *testing.T) {
 	}
 }
 
-func TestOverloadOnlyOnAlarm(t *testing.T) {
+func TestOverloadSeverity(t *testing.T) {
 	regs := make([]uint16, nAlarms)
 	for i := range regs {
 		regs[i] = unavailable
 	}
-	alarm, ok := decodeOverload(regs)
-	if alarm || ok {
-		t.Fatalf("missing %v %v", alarm, ok)
+	sev, ok := decodeOverload(regs)
+	if sev != 0 || ok {
+		t.Fatalf("missing %d %v", sev, ok)
 	}
 	regs[36-addrAlarms] = 0
-	alarm, ok = decodeOverload(regs)
-	if alarm || !ok {
-		t.Fatalf("ok %v %v", alarm, ok)
+	sev, ok = decodeOverload(regs)
+	if sev != 0 || !ok {
+		t.Fatalf("ok %d %v", sev, ok)
 	}
-	regs[36-addrAlarms] = 1
-	alarm, ok = decodeOverload(regs)
-	if alarm || !ok {
-		t.Fatalf("warning %v %v", alarm, ok)
+	regs[50-addrAlarms] = 1
+	sev, ok = decodeOverload(regs)
+	if sev != 1 || !ok {
+		t.Fatalf("warning %d %v", sev, ok)
 	}
 	regs[46-addrAlarms] = 2
-	alarm, ok = decodeOverload(regs)
-	if !alarm || !ok {
-		t.Fatalf("phase alarm %v %v", alarm, ok)
+	sev, ok = decodeOverload(regs)
+	if sev != 2 || !ok {
+		t.Fatalf("phase alarm %d %v", sev, ok)
 	}
 }

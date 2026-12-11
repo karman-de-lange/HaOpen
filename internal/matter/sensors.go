@@ -12,6 +12,7 @@ import (
 	"thingfabric.dev/go-fabric/device"
 
 	"keep/internal/ewelink"
+	"keep/internal/reading"
 )
 
 const (
@@ -188,7 +189,7 @@ func (m *plugMeter) Energy() (float64, bool) {
 
 func (m *plugMeter) HasEnergy() bool { return m.hasEnergy }
 
-func (b *bridge) watch(ctx context.Context) {
+func (b *bridge) watch(ctx context.Context, out chan<- reading.Update) {
 	if b == nil || b.store.AT == "" {
 		return
 	}
@@ -205,12 +206,14 @@ func (b *bridge) watch(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			b.poll()
+			if !b.sendReadings(ctx, out, b.poll()) {
+				return
+			}
 		}
 	}
 }
 
-func (b *bridge) poll() {
+func (b *bridge) poll() []reading.Update {
 	b.mu.Lock()
 	snap := b.store
 	// MergeAddresses copies each previous device while this runs unlocked.
@@ -223,17 +226,24 @@ func (b *bridge) poll() {
 	next, err := ewelink.RefreshDevices(snap)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "readings: %v\n", err)
-		return
+		return nil
 	}
-	b.takeCloud(next.Devices)
+	return b.cloudUpdates(next.Devices)
 }
 
 // takeCloud copies a cloud snapshot onto devices this subnet has not
-// announced lately. A failed refresh never reaches here, so a LAN reading
-// stays while the internet is down.
+// announced lately, then draws the changes. A failed refresh never
+// reaches here, so a LAN reading stays while the internet is down.
 func (b *bridge) takeCloud(fresh []ewelink.Device) {
+	b.applyReadings(b.cloudUpdates(fresh))
+}
+
+// cloudUpdates copies a cloud snapshot onto devices this subnet has not
+// announced lately. It does not touch Home; the readings channel does.
+func (b *bridge) cloudUpdates(fresh []ewelink.Device) []reading.Update {
 	b.mu.Lock()
 	now := time.Now()
+	taken := now
 	kept := map[string]ewelink.Device{}
 	before := map[string]storedLight{}
 	for _, d := range b.store.Devices {
@@ -282,17 +292,54 @@ func (b *bridge) takeCloud(fresh []ewelink.Device) {
 		}
 		cloud = append(cloud, d)
 	}
-	b.mu.Unlock()
-	b.adoptSwitches(cloud)
+	var updates []reading.Update
+	for _, d := range cloud {
+		for i, word := range d.Switches {
+			if word != "on" && word != "off" {
+				continue
+			}
+			on := word == "on"
+			updates = append(updates, reading.Update{ID: d.ID, Outlet: i, Switch: &on, Cloud: taken})
+		}
+	}
 	for _, id := range lights {
-		b.showLight(id)
+		dev, ok := deviceByID(b.store.Devices, id)
+		if !ok {
+			continue
+		}
+		updates = append(updates, reading.Update{ID: id, Level: &reading.Level{
+			Brightness: cloneInt(dev.Brightness),
+			Warmth:     cloneInt(dev.Warmth),
+		}, Cloud: taken})
 	}
 	for _, m := range meters {
-		m.poke()
+		if m == nil {
+			continue
+		}
+		p := &reading.Power{}
+		if dev, ok := deviceByID(b.store.Devices, m.id); ok {
+			p = powerOf(dev.Meter(m.outlet))
+		}
+		updates = append(updates, reading.Update{ID: m.id, Outlet: m.outlet, Power: p, Cloud: taken})
 	}
+	seen := map[string]struct{}{}
 	for _, p := range probes {
-		p.poke()
+		if p == nil {
+			continue
+		}
+		if _, ok := seen[p.id]; ok {
+			continue
+		}
+		seen[p.id] = struct{}{}
+		c := &reading.Climate{}
+		if dev, ok := deviceByID(b.store.Devices, p.id); ok {
+			c.Celsius = cloneFloat(dev.Celsius)
+			c.Humidity = cloneFloat(dev.Humidity)
+		}
+		updates = append(updates, reading.Update{ID: p.id, Climate: c, Cloud: taken})
 	}
+	b.mu.Unlock()
+	return updates
 }
 
 type storedLight struct {
@@ -301,6 +348,14 @@ type storedLight struct {
 }
 
 func cloneInt(v *int) *int {
+	if v == nil {
+		return nil
+	}
+	n := *v
+	return &n
+}
+
+func cloneFloat(v *float64) *float64 {
 	if v == nil {
 		return nil
 	}
