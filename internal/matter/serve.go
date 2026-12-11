@@ -70,9 +70,21 @@ func Serve(ctx context.Context, s ewelink.Store) error {
 			fmt.Printf("  %s\n", a.Name)
 		}
 	}
+	gx := &gx{}
+	if err := gx.mount(ctx, n); err != nil {
+		stop()
+		return err
+	}
+	fmt.Println("Victron GX")
+	fmt.Println("  Solar")
+	fmt.Println("  House")
+	fmt.Println("  Battery")
+	fmt.Println("  Grid")
+	fmt.Println("  Inverter overload")
 	fmt.Println("Leave this running. Home app, Add Accessory, More options, then enter the setup code.")
 	go b.watch(ctx)
 	go b.followLAN(ctx)
+	go gx.run(ctx)
 	return n.Run(ctx)
 }
 

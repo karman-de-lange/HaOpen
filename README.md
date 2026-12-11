@@ -11,6 +11,7 @@ Sonoff firmware stays stock. One sign-in stores each device key. Later commands 
 | `cmd/keep` | The command |
 | `internal/ewelink` | Account login, mDNS discovery, encrypted LAN switch |
 | `internal/matter` | Apple Home bridge, on [go-fabric](https://thingfabric.dev/go-fabric) |
+| `internal/victron` | Victron GX, Modbus TCP, read only |
 | `data/` | Token, device keys, the Matter setup secret, and the commissioned fabric. Gitignored. A rebuild must not delete it |
 
 The only module dependency is `thingfabric.dev/go-fabric`. It speaks Matter. Everything else is the Go standard library.
@@ -38,6 +39,8 @@ go build -o keep ./cmd/keep
 ```
 
 `serve` stays running. In the Home app: Add Accessory, More options, then the setup code. The code is stored in `data/matter.json` and does not change on a rebuild. Once Home has added the hub, that commissioning stays in `data/fabric.db`. Each plug and each channel of a multi-gang plug shows up as its own switch. A white bulb shows up as a light with brightness and warm-to-cool colour. `./keep Bedroom white 40 80` sets the same brightness, 1 to 100, and warmth, 0 warm to 100 cool. A temperature probe shows its own temperature tile, and a humidity tile when the probe reports humidity. A plug with a power meter shows watts on that plug.
+
+A Victron GX on the LAN, at venus.local with Modbus TCP on, shows Solar, House, Battery, and Grid watts, and the battery percent on Battery. Battery watts are negative while the battery supplies the house. An inverter overload raises a critical alert named Inverter overload. The phone titles that alert as smoke and puts the accessory name beside it. Allow Critical Alerts when the phone asks. The hub only reads the GX.
 
 `login` asks for the app id and app secret from [dev.ewelink.cc](https://dev.ewelink.cc), then opens the eWeLink sign-in page. A Standard Role app cannot use password login. The redirect URL in that app must be exactly `http://127.0.0.1:18765/callback`. The password is not saved. The app id, token, and device keys go in `data/auth.json`.
 
