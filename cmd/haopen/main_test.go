@@ -13,7 +13,7 @@ func TestCommandLines(t *testing.T) {
 		Traits: []string{"light"},
 	}
 	got := commandLines(light)
-	if len(got) != 3 || got[2] != "  haopen Bedroom white <brightness 1-100> <warmth 0-255>" {
+	if len(got) != 3 || got[2] != "  haopen Bedroom white <brightness 1-100> <warmth 0-100>" {
 		t.Fatalf("%q", got)
 	}
 	pump := ewelink.Device{Name: "Main Pump (New)", Route: ewelink.RouteLAN, Channels: 1}

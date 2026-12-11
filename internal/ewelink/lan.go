@@ -16,6 +16,16 @@ type Found struct {
 	Port int
 	Raw  string
 	IV   string
+	// Seq is the device's own counter from the advertisement. A lower
+	// value is an older status, even when the packet arrives later.
+	Seq int64
+}
+
+// Sighting is one device inside one mDNS packet. The listener and the
+// query both send these, and neither closes the channel.
+type Sighting struct {
+	ID    string
+	Found Found
 }
 
 // scanLAN asks the local network for stock eWeLink devices. They answer
@@ -48,20 +58,33 @@ func ScanLAN(timeout time.Duration) (map[string]Found, error) {
 			return out, err
 		}
 		for id, f := range parseMDNS(buf[:n]) {
-			prev := out[id]
-			if f.IP != "" {
-				prev.IP = f.IP
-			}
-			if f.Port != 0 {
-				prev.Port = f.Port
-			}
-			if f.Raw != "" {
-				prev.Raw = f.Raw
-				prev.IV = f.IV
-			}
-			out[id] = prev
+			out[id] = mergeFound(out[id], f)
 		}
 	}
+}
+
+// mergeFound keeps one device's newest advertisement. Address fields fill
+// in as packets arrive. The encrypted body stays with the higher sequence,
+// so a late copy of an older status does not replace the one after it.
+func mergeFound(prev, f Found) Found {
+	if f.IP != "" {
+		prev.IP = f.IP
+	}
+	if f.Port != 0 {
+		prev.Port = f.Port
+	}
+	if f.Raw == "" {
+		return prev
+	}
+	if prev.Raw != "" && prev.Seq != 0 && f.Seq != 0 && f.Seq < prev.Seq {
+		return prev
+	}
+	prev.Raw = f.Raw
+	prev.IV = f.IV
+	if f.Seq != 0 {
+		prev.Seq = f.Seq
+	}
+	return prev
 }
 
 // defaultLANPort is what a stock plug listens on when discovery omits one.
@@ -79,8 +102,11 @@ func ListenPort(port int) int {
 type Payload struct {
 	Switch   string   `json:"switch,omitempty"`
 	Switches []Outlet `json:"switches,omitempty"`
-	LType    string   `json:"ltype,omitempty"`
-	White    *White   `json:"white,omitempty"`
+	// OperSide is required by a POWR3. The same switches list without it
+	// is refused with error 400.
+	OperSide int    `json:"operSide,omitempty"`
+	LType    string `json:"ltype,omitempty"`
+	White    *White `json:"white,omitempty"`
 }
 
 type Outlet struct {
@@ -97,14 +123,22 @@ type White struct {
 // comes from the channel count, not from this body.
 func (d Device) SwitchPayload(on bool, outlet int) Payload {
 	state := onOff(on)
-	if d.Channels > 1 {
-		return Payload{Switches: []Outlet{{Switch: state, Outlet: outlet}}}
+	if d.usesSwitchList() {
+		if d.Channels <= 1 {
+			outlet = 0
+		}
+		p := Payload{Switches: []Outlet{{Switch: state, Outlet: outlet}}}
+		if d.UIID == 190 {
+			p.OperSide = 1
+		}
+		return p
 	}
 	return Payload{Switch: state}
 }
 
 // WhitePayload builds the dual-white body. These bulbs have no hue.
-// Brightness is 1 to 100. Warmth is 0 to 255, cool to warm.
+// Brightness is 1 to 100. Warmth is 0 warm to 100 cool. The bulb
+// takes this on /zeroconf/dimmable, and refuses a warmth above 100.
 func (d Device) WhitePayload(br, ct int) (Payload, error) {
 	if !d.HasTrait("light") {
 		return Payload{}, fmt.Errorf("%s has no brightness", d.Name)
@@ -112,21 +146,30 @@ func (d Device) WhitePayload(br, ct int) (Payload, error) {
 	if br < 1 || br > 100 {
 		return Payload{}, fmt.Errorf("brightness is 1 to 100")
 	}
-	if ct < 0 || ct > 255 {
-		return Payload{}, fmt.Errorf("warmth is 0 to 255")
+	if ct < 0 || ct > 100 {
+		return Payload{}, fmt.Errorf("warmth is 0 to 100")
 	}
 	return Payload{
-		Switch: "on",
-		LType:  "white",
-		White:  &White{Br: br, Ct: ct},
+		LType: "white",
+		White: &White{Br: br, Ct: ct},
 	}, nil
 }
 
-func (d Device) lanPath() string {
-	if d.Channels > 1 {
+func (d Device) lanPath(p Payload) string {
+	if p.LType != "" {
+		return "dimmable"
+	}
+	if d.usesSwitchList() {
 		return "switches"
 	}
 	return "switch"
+}
+
+// usesSwitchList is the multi-outlet LAN command. A UIID 138 relay is one
+// channel, and it still only answers this command, on outlet 0.
+// A POWR3 (UIID 190) reports one outlet and still refuses /zeroconf/switch.
+func (d Device) usesSwitchList() bool {
+	return d.Channels > 1 || d.UIID == 138 || d.UIID == 190
 }
 
 // WithIP sets the address for a LAN send. It does not make a button or a
@@ -188,7 +231,7 @@ func postLAN(d Device, p Payload) error {
 	if err != nil {
 		return err
 	}
-	url := fmt.Sprintf("http://%s:%d/zeroconf/%s", d.IP, port, d.lanPath())
+	url := fmt.Sprintf("http://%s:%d/zeroconf/%s", d.IP, port, d.lanPath(p))
 	var last error
 	for try := 0; try < 4; try++ {
 		if try > 0 {

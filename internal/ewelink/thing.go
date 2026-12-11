@@ -97,18 +97,22 @@ func deviceFromItem(raw json.RawMessage) (Device, bool) {
 	}
 	if _, ok := item.Params["currentTemperature"]; ok {
 		d.Traits = append(d.Traits, "temperature")
-	} else if _, ok := item.Params["currentHumidity"]; ok {
-		d.Traits = append(d.Traits, "temperature")
+	}
+	if _, ok := item.Params["currentHumidity"]; ok {
+		d.Traits = append(d.Traits, "humidity")
 	}
 	if d.Route == RouteButton {
 		d.Traits = append(d.Traits, "button")
 	}
-	unit := "C"
-	if s, ok := jsonString(item.Params["tempUnit"]); ok && s == "1" {
-		unit = "F"
+	// UIID 138 (MINIR3, MINIR4) is one relay. The cloud still sends four
+	// switch slots, and only outlet 0 is wired. Sonoff LAN keeps one switch.
+	if d.UIID == 138 {
+		d.Channels = 1
+		if len(d.Switches) > 1 {
+			d.Switches = d.Switches[:1]
+		}
 	}
-	d.Temp = measure(item.Params["currentTemperature"], unit)
-	d.Hum = measure(item.Params["currentHumidity"], "%")
+	d.readSensors(item.Params)
 	return d, true
 }
 
@@ -155,6 +159,167 @@ func measure(raw json.RawMessage, unit string) string {
 		return s
 	}
 	return s + unit
+}
+
+// readSensors stores the probe and the meter. A missing key leaves the
+// previous reading. "unavailable" clears that one reading.
+func (d *Device) readSensors(params map[string]json.RawMessage) {
+	if params == nil {
+		return
+	}
+	unit := "C"
+	if s, ok := jsonString(params["tempUnit"]); ok && s == "1" {
+		unit = "F"
+	}
+	if _, ok := params["currentTemperature"]; ok {
+		if c, ok := number(params["currentTemperature"]); ok {
+			if unit == "F" {
+				c = (c - 32) * 5 / 9
+			}
+			d.Celsius = &c
+		} else {
+			d.Celsius = nil
+		}
+		shown := "C"
+		if unit == "F" {
+			shown = "F"
+		}
+		d.Temp = measure(params["currentTemperature"], shown)
+	}
+	if _, ok := params["currentHumidity"]; ok {
+		if h, ok := number(params["currentHumidity"]); ok {
+			d.Humidity = &h
+		} else {
+			d.Humidity = nil
+		}
+		d.Hum = measure(params["currentHumidity"], "%")
+	}
+	if raw, ok := params["white"]; ok {
+		var w struct {
+			Br *int `json:"br"`
+			Ct *int `json:"ct"`
+		}
+		if json.Unmarshal(raw, &w) == nil {
+			if w.Br != nil && *w.Br >= 1 && *w.Br <= 100 {
+				d.Brightness = w.Br
+			}
+			if w.Ct != nil && *w.Ct >= 0 && *w.Ct <= 100 {
+				d.Warmth = w.Ct
+			}
+		}
+	}
+	if w, ok := number(params["power"]); ok {
+		d.setWatt(0, d.electrical(w))
+	}
+	if v, ok := number(params["voltage"]); ok {
+		d.setVolt(0, d.electrical(v))
+	}
+	if a, ok := number(params["current"]); ok {
+		d.setAmp(0, d.electrical(a))
+	}
+	d.readEnergy(params)
+	for i := 0; i < 4; i++ {
+		if w, ok := indexed(params, "actPow_", i); ok {
+			d.setWatt(i, d.electrical(w))
+		} else if w, ok := indexed(params, "power_", i); ok {
+			d.setWatt(i, d.electrical(w))
+		}
+		if v, ok := indexed(params, "voltage_", i); ok {
+			d.setVolt(i, d.electrical(v))
+		}
+		if a, ok := indexed(params, "current_", i); ok {
+			d.setAmp(i, d.electrical(a))
+		}
+		if k, ok := indexed(params, "kwh_", i); ok {
+			d.setWh(i, k*1000)
+		}
+	}
+}
+
+// electrical converts a reported power, voltage or current into watts,
+// volts or amps. POWR3 and DUALR3 send hundredths: 23226 is 232.26 V
+// and 94000 is 940.00 W. An older POW already sends the unit.
+func (d Device) electrical(v float64) float64 {
+	switch d.UIID {
+	case 126, 130, 190:
+		return v / 100
+	default:
+		return v
+	}
+}
+
+// readEnergy stores watt-hours from the first counter the record carries.
+// A lifetime total is kilowatt-hours. A POWR3 month or day counter is
+// hundredths of a kilowatt-hour: 2087 is 20.87 kWh.
+func (d *Device) readEnergy(params map[string]json.RawMessage) {
+	for _, key := range []string{"totalKwh", "oneKwh", "kwh"} {
+		if k, ok := number(params[key]); ok {
+			d.setWh(0, k*1000)
+			return
+		}
+	}
+	for _, key := range []string{"monthKwh", "dayKwh", "weekKwh", "yearKwh"} {
+		if k, ok := number(params[key]); ok {
+			wh := k * 1000
+			if d.UIID == 190 {
+				wh = k * 10
+			}
+			d.setWh(0, wh)
+			return
+		}
+	}
+}
+
+func (d *Device) growMeter(outlet int) {
+	for len(d.Meters) <= outlet {
+		d.Meters = append(d.Meters, Meter{})
+	}
+}
+
+func (d *Device) setWatt(outlet int, w float64) {
+	d.growMeter(outlet)
+	d.Meters[outlet].Watts = &w
+}
+
+func (d *Device) setVolt(outlet int, v float64) {
+	d.growMeter(outlet)
+	d.Meters[outlet].Volts = &v
+}
+
+func (d *Device) setAmp(outlet int, a float64) {
+	d.growMeter(outlet)
+	d.Meters[outlet].Amps = &a
+}
+
+func (d *Device) setWh(outlet int, wh float64) {
+	d.growMeter(outlet)
+	d.Meters[outlet].Wh = &wh
+}
+
+func indexed(params map[string]json.RawMessage, prefix string, i int) (float64, bool) {
+	if v, ok := number(params[prefix+pad2(i)]); ok {
+		return v, true
+	}
+	return number(params[prefix+strconv.Itoa(i)])
+}
+
+func pad2(n int) string {
+	if n < 10 {
+		return "0" + strconv.Itoa(n)
+	}
+	return strconv.Itoa(n)
+}
+
+func number(raw json.RawMessage) (float64, bool) {
+	s, ok := jsonString(raw)
+	if !ok || s == "" || s == "unavailable" {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
 
 func jsonString(raw json.RawMessage) (string, bool) {
@@ -274,6 +439,10 @@ func ApplyAdvertised(d *Device, plain string) {
 	if d == nil || plain == "" {
 		return
 	}
+	var params map[string]json.RawMessage
+	if json.Unmarshal([]byte(plain), &params) == nil {
+		d.readSensors(params)
+	}
 	var body struct {
 		Switch   string `json:"switch"`
 		Switches []struct {
@@ -288,6 +457,15 @@ func ApplyAdvertised(d *Device, plain string) {
 		d.Switches = []string{body.Switch}
 		if d.Channels == 0 {
 			d.Channels = 1
+		}
+		return
+	}
+	if d.UIID == 138 {
+		for _, sw := range body.Switches {
+			if sw.Outlet == 0 && sw.Switch != "" {
+				d.Channels = 1
+				d.Switches = []string{sw.Switch}
+			}
 		}
 		return
 	}

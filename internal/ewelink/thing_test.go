@@ -23,7 +23,7 @@ func TestDeviceFromItem(t *testing.T) {
 				"productModel": "B02-BL",
 				"online": true,
 				"extra": {"model": "BL1-ALL-LED", "uiid": 135},
-				"params": {"fwVersion": "1.4.1", "switch": "off", "ltype": "nightLight"}
+				"params": {"fwVersion": "1.4.1", "switch": "off", "ltype": "nightLight", "white": {"br": 3, "ct": 5}}
 			}`,
 			link:  "",
 			about: "B02-BL light",
@@ -84,6 +84,28 @@ func TestDeviceFromItem(t *testing.T) {
 			state: "Tank Full off, Tank empty on",
 		},
 		{
+			name: "minir3",
+			raw: `{
+				"name": "Outside",
+				"deviceid": "1001776718",
+				"productModel": "MINIR3",
+				"online": true,
+				"extra": {"model": "BL1-S04-01", "uiid": 138},
+				"params": {
+					"fwVersion": "1.0.0",
+					"switches": [
+						{"switch": "on", "outlet": 0},
+						{"switch": "off", "outlet": 1},
+						{"switch": "off", "outlet": 2},
+						{"switch": "off", "outlet": 3}
+					]
+				}
+			}`,
+			link:  "",
+			about: "MINIR3",
+			state: "on",
+		},
+		{
 			name: "probe",
 			raw: `{
 				"name": "Dehydrator",
@@ -100,7 +122,7 @@ func TestDeviceFromItem(t *testing.T) {
 				}
 			}`,
 			link:  "",
-			about: "THR320D temperature",
+			about: "THR320D temperature humidity",
 			state: "off, 21.4C",
 		},
 		{
@@ -119,7 +141,7 @@ func TestDeviceFromItem(t *testing.T) {
 				}
 			}`,
 			link:  "",
-			about: "THR316D temperature",
+			about: "THR316D temperature humidity",
 			state: "off",
 		},
 	}
@@ -134,6 +156,9 @@ func TestDeviceFromItem(t *testing.T) {
 			}
 			if d.Route != tc.link || d.About() != tc.about || d.State() != tc.state {
 				t.Fatalf("route %s about %q state %q", d.Route, d.About(), d.State())
+			}
+			if tc.name == "bulb" && (d.Brightness == nil || *d.Brightness != 3 || d.Warmth == nil || *d.Warmth != 5) {
+				t.Fatalf("white br %v ct %v", d.Brightness, d.Warmth)
 			}
 		})
 	}
@@ -245,7 +270,7 @@ func TestCommands(t *testing.T) {
 	if multi.Commands()[0].Name != "on" || multi.Commands()[0].Channel {
 		t.Fatalf("%+v", multi.Commands())
 	}
-	four := Device{Name: "Outside", Route: RouteLAN, Channels: 4}
+	four := Device{Name: "Strip", Route: RouteLAN, Channels: 4}
 	if four.Commands()[0].Name != "on" || !four.Commands()[0].Channel {
 		t.Fatalf("%+v", four.Commands())
 	}
@@ -267,16 +292,24 @@ func TestPayloadAndPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(b) != `{"switch":"on"}` || one.lanPath() != "switch" {
-		t.Fatalf("body %s path %s", b, one.lanPath())
+	if string(b) != `{"switch":"on"}` || one.lanPath(one.SwitchPayload(true, 1)) != "switch" {
+		t.Fatalf("body %s path %s", b, one.lanPath(one.SwitchPayload(true, 1)))
 	}
-	four := Device{Name: "Outside", Channels: 4}
+	four := Device{Name: "Strip", Channels: 4}
+	mini := Device{Name: "Outside", Channels: 1, UIID: 138}
+	b, err = json.Marshal(mini.SwitchPayload(true, 3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != `{"switches":[{"switch":"on","outlet":0}]}` || mini.lanPath(mini.SwitchPayload(true, 3)) != "switches" {
+		t.Fatalf("mini body %s path %s", b, mini.lanPath(mini.SwitchPayload(true, 3)))
+	}
 	b, err = json.Marshal(four.SwitchPayload(false, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(b) != `{"switches":[{"switch":"off","outlet":0}]}` || four.lanPath() != "switches" {
-		t.Fatalf("body %s path %s", b, four.lanPath())
+	if string(b) != `{"switches":[{"switch":"off","outlet":0}]}` || four.lanPath(four.SwitchPayload(false, 0)) != "switches" {
+		t.Fatalf("body %s path %s", b, four.lanPath(four.SwitchPayload(false, 0)))
 	}
 	b, err = json.Marshal(four.SwitchPayload(false, 1))
 	if err != nil {
@@ -285,25 +318,33 @@ func TestPayloadAndPath(t *testing.T) {
 	if string(b) != `{"switches":[{"switch":"off","outlet":1}]}` {
 		t.Fatal(string(b))
 	}
+	powr := Device{Name: "River pump", Channels: 1, UIID: 190}
+	b, err = json.Marshal(powr.SwitchPayload(true, 3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != `{"switches":[{"switch":"on","outlet":0}],"operSide":1}` || powr.lanPath(powr.SwitchPayload(true, 3)) != "switches" {
+		t.Fatalf("powr body %s path %s", b, powr.lanPath(powr.SwitchPayload(true, 3)))
+	}
 	light := Device{Name: "Bedroom", Channels: 1, Traits: []string{"light"}}
 	wp, err := light.WhitePayload(40, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if light.lanPath() != "switch" {
-		t.Fatal(light.lanPath())
+	if light.lanPath(wp) != "dimmable" {
+		t.Fatal(light.lanPath(wp))
 	}
 	b, err = json.Marshal(wp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(b) != `{"switch":"on","ltype":"white","white":{"br":40,"ct":0}}` {
+	if string(b) != `{"ltype":"white","white":{"br":40,"ct":0}}` {
 		t.Fatal(string(b))
 	}
 	if _, err := light.WhitePayload(1, 0); err != nil {
 		t.Fatal(err)
 	}
-	top, err := light.WhitePayload(100, 255)
+	top, err := light.WhitePayload(100, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +352,7 @@ func TestPayloadAndPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(b) != `{"switch":"on","ltype":"white","white":{"br":100,"ct":255}}` {
+	if string(b) != `{"ltype":"white","white":{"br":100,"ct":100}}` {
 		t.Fatal(string(b))
 	}
 	if _, err := (Device{Name: "Plug", Channels: 1}).WhitePayload(40, 80); err == nil || !strings.Contains(err.Error(), "brightness") {
@@ -326,7 +367,7 @@ func TestPayloadAndPath(t *testing.T) {
 	if _, err := light.WhitePayload(40, -1); err == nil || !strings.Contains(err.Error(), "warmth") {
 		t.Fatal(err)
 	}
-	if _, err := light.WhitePayload(40, 256); err == nil || !strings.Contains(err.Error(), "warmth") {
+	if _, err := light.WhitePayload(40, 101); err == nil || !strings.Contains(err.Error(), "warmth") {
 		t.Fatal(err)
 	}
 }
@@ -406,5 +447,86 @@ func TestApplyAdvertised(t *testing.T) {
 	ApplyAdvertised(&d, `{"switches":[{"switch":"off","outlet":2}]}`)
 	if d.Switches[2] != "off" || d.Switches[0] != "on" {
 		t.Fatalf("%v", d.Switches)
+	}
+	mini := Device{UIID: 138, Channels: 1, Switches: []string{"off"}}
+	ApplyAdvertised(&mini, `{"switches":[{"switch":"on","outlet":0},{"switch":"on","outlet":1}]}`)
+	if mini.Channels != 1 || len(mini.Switches) != 1 || mini.Switches[0] != "on" {
+		t.Fatalf("%d %+v", mini.Channels, mini.Switches)
+	}
+}
+
+func TestReadSensors(t *testing.T) {
+	raw := `{
+		"name": "River pump",
+		"deviceid": "p",
+		"productModel": "POWR320D",
+		"extra": {"uiid": 190},
+		"params": {
+			"switches": [{"switch": "on", "outlet": 0}],
+			"power": 1250,
+			"voltage": 23000,
+			"current": 100,
+			"monthKwh": 2087
+		}
+	}`
+	d, ok := deviceFromItem([]byte(raw))
+	if !ok {
+		t.Fatal("rejected")
+	}
+	m := d.Meter(0)
+	if m.Watts == nil || *m.Watts != 12.5 || m.Volts == nil || *m.Volts != 230 || m.Amps == nil || *m.Amps != 1 {
+		t.Fatalf("%+v", m)
+	}
+	if m.Wh == nil || *m.Wh != 20870 {
+		t.Fatalf("wh %+v", m.Wh)
+	}
+	if d.Celsius != nil || d.Humidity != nil {
+		t.Fatal("a meter is not a probe")
+	}
+
+	probe := `{
+		"name": "Dehydrator",
+		"deviceid": "t",
+		"productModel": "THR320D",
+		"extra": {"uiid": 181},
+		"params": {"switch": "off", "currentTemperature": "70", "tempUnit": "1", "currentHumidity": "40"}
+	}`
+	p, ok := deviceFromItem([]byte(probe))
+	if !ok {
+		t.Fatal("probe rejected")
+	}
+	if p.Celsius == nil || *p.Celsius < 21.1 || *p.Celsius > 21.2 || p.Humidity == nil || *p.Humidity != 40 {
+		t.Fatalf("celsius %v humidity %v", p.Celsius, p.Humidity)
+	}
+	if p.Temp != "70F" || p.Hum != "40%" {
+		t.Fatalf("shown %q %q", p.Temp, p.Hum)
+	}
+
+	dual := Device{ID: "f", UIID: 126, Channels: 2, Switches: []string{"on", "off"}}
+	ApplyAdvertised(&dual, `{"actPow_00":1150,"actPow_01":"200","voltage_00":23000,"current_00":100,"kwh_00":3.5,"power":9900}`)
+	if dual.Switches[0] != "on" || dual.Switches[1] != "off" {
+		t.Fatalf("switch changed %v", dual.Switches)
+	}
+	if g := dual.Meter(0); g.Watts == nil || *g.Watts != 11.5 || g.Volts == nil || *g.Volts != 230 || g.Wh == nil || *g.Wh != 3500 {
+		t.Fatalf("outlet 0 %+v", g)
+	}
+	if g := dual.Meter(1); g.Watts == nil || *g.Watts != 2 || g.Wh != nil {
+		t.Fatalf("outlet 1 %+v", g)
+	}
+}
+
+func TestCopyReadingsKeepsTheSwitch(t *testing.T) {
+	w := 9.0
+	c := 18.0
+	dst := []Device{{ID: "a", Switches: []string{"on"}, Meters: []Meter{{Watts: &w}}}}
+	src := []Device{{ID: "a", Switches: []string{"off"}, Celsius: &c, Meters: []Meter{{Watts: &w}}}}
+	fresh := 4.0
+	src[0].Meters[0].Watts = &fresh
+	CopyReadings(dst, src)
+	if dst[0].Switches[0] != "on" {
+		t.Fatalf("switch %v", dst[0].Switches)
+	}
+	if dst[0].Celsius == nil || *dst[0].Celsius != 18 || dst[0].Meter(0).Watts == nil || *dst[0].Meter(0).Watts != 4 {
+		t.Fatalf("%+v", dst[0])
 	}
 }

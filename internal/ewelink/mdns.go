@@ -2,6 +2,7 @@ package ewelink
 
 import (
 	"encoding/binary"
+	"strconv"
 	"strings"
 )
 
@@ -104,6 +105,9 @@ func parseMDNS(msg []byte) map[string]Found {
 			}
 			f.Raw = raw
 			f.IV = txt["iv"]
+			if n, err := strconv.ParseInt(txt["seq"], 10, 64); err == nil {
+				f.Seq = n
+			}
 			out[id] = f
 		case 1: // A
 			if len(rdata) != 4 {

@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func TestParseMDNS(t *testing.T) {
+func sampleAdvertisement() []byte {
 	// A synthetic response: PTR eWeLink_1000abcdef, SRV port 8081, A 192.168.1.9, TXT iv/data1.
 	var msg []byte
 	msg = append(msg, 0, 0, 0x84, 0)
@@ -34,7 +34,7 @@ func TestParseMDNS(t *testing.T) {
 	msg = append(msg, srv...)
 
 	txtBody := []byte{}
-	for _, s := range []string{"id=1000abcdef", "iv=aabb", "data1=Y2lwaGVy"} {
+	for _, s := range []string{"id=1000abcdef", "iv=aabb", "seq=190", "data1=Y2lwaGVy"} {
 		txtBody = append(txtBody, byte(len(s)))
 		txtBody = append(txtBody, s...)
 	}
@@ -51,8 +51,11 @@ func TestParseMDNS(t *testing.T) {
 	msg = binary.BigEndian.AppendUint32(msg, 120)
 	msg = binary.BigEndian.AppendUint16(msg, 4)
 	msg = append(msg, 192, 168, 1, 9)
+	return msg
+}
 
-	got := parseMDNS(msg)
+func TestParseMDNS(t *testing.T) {
+	got := parseMDNS(sampleAdvertisement())
 	f, ok := got["1000abcdef"]
 	if !ok {
 		t.Fatalf("missing device: %#v", got)
@@ -60,8 +63,20 @@ func TestParseMDNS(t *testing.T) {
 	if f.IP != "192.168.1.9" || f.Port != 8081 {
 		t.Fatalf("addr %s:%d", f.IP, f.Port)
 	}
-	if f.IV != "aabb" || f.Raw != "Y2lwaGVy" {
-		t.Fatalf("txt raw=%s iv=%s", f.Raw, f.IV)
+	if f.IV != "aabb" || f.Raw != "Y2lwaGVy" || f.Seq != 190 {
+		t.Fatalf("txt raw=%s iv=%s seq=%d", f.Raw, f.IV, f.Seq)
+	}
+}
+
+func TestMergeFoundKeepsTheNewerSequence(t *testing.T) {
+	first := Found{IP: "10.3.1.100", Port: 8081, Raw: "new", IV: "a", Seq: 191}
+	got := mergeFound(first, Found{Raw: "old", IV: "b", Seq: 190})
+	if got.Raw != "new" || got.Seq != 191 || got.IP != "10.3.1.100" {
+		t.Fatalf("older packet won: %+v", got)
+	}
+	got = mergeFound(got, Found{Raw: "newer", IV: "c", Seq: 192})
+	if got.Raw != "newer" || got.Seq != 192 {
+		t.Fatalf("newer packet lost: %+v", got)
 	}
 }
 

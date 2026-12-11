@@ -2,14 +2,18 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"haopen/internal/ewelink"
+	"haopen/internal/matter"
 )
 
 func main() {
@@ -22,6 +26,8 @@ func main() {
 	switch args[0] {
 	case "login":
 		err = cmdLogin()
+	case "serve":
+		err = cmdServe()
 	case "list", "--list", "-l", "devices":
 		err = cmdDevices()
 	case "help", "--help", "-h":
@@ -47,11 +53,41 @@ func usage() {
   haopen <device> off [channel]
   haopen <device> white <brightness> <warmth>
   haopen login
+  haopen serve
 
 Name a device to see the commands it accepts. Channel numbers start at 1.
-Brightness is 1 to 100. Warmth is 0 (cool) to 255 (warm), on a white bulb.
+Brightness is 1 to 100. Warmth is 0 (warm) to 100 (cool), on a white bulb.
 The sign-in is once. Keys stay in %s.
+serve prints the Matter setup code and stays running so Apple Home can add the hub.
 `, ewelink.StorePath())
+}
+
+func cmdServe() error {
+	s, err := ewelink.LoadStore()
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		s = ewelink.Store{}
+	} else if s.AT != "" {
+		if next, err := ewelink.RefreshDevices(s); err != nil {
+			fmt.Fprintf(os.Stderr, "cloud list skipped: %v\n", err)
+		} else {
+			s = next
+		}
+		found, scanErr := ewelink.ScanLAN(3 * time.Second)
+		if scanErr != nil {
+			fmt.Fprintf(os.Stderr, "lan scan skipped: %v\n", scanErr)
+		} else {
+			ewelink.AbsorbScan(s.Devices, found)
+			if err := ewelink.SaveStore(s); err != nil {
+				return err
+			}
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return matter.Serve(ctx, s)
 }
 
 func cmdLogin() error {
@@ -169,7 +205,7 @@ func commandLines(d ewelink.Device) []string {
 	for _, c := range cmds {
 		switch c.Name {
 		case "white":
-			lines = append(lines, fmt.Sprintf("  haopen %s white <brightness 1-100> <warmth 0-255>", name))
+			lines = append(lines, fmt.Sprintf("  haopen %s white <brightness 1-100> <warmth 0-100>", name))
 		default:
 			if c.Channel {
 				lines = append(lines, fmt.Sprintf("  haopen %s %s <1-%d>", name, c.Name, d.Channels))
@@ -319,7 +355,7 @@ func parseWhite(args []string) (br, ct int, ip string, err error) {
 		return 0, 0, "", err
 	}
 	if len(pos) != 2 {
-		return 0, 0, "", fmt.Errorf("usage: haopen <device> white <brightness 1-100> <warmth 0-255>")
+		return 0, 0, "", fmt.Errorf("usage: haopen <device> white <brightness 1-100> <warmth 0-100>")
 	}
 	br, err = strconv.Atoi(pos[0])
 	if err != nil {
@@ -327,7 +363,7 @@ func parseWhite(args []string) (br, ct int, ip string, err error) {
 	}
 	ct, err = strconv.Atoi(pos[1])
 	if err != nil {
-		return 0, 0, "", fmt.Errorf("warmth is 0 to 255")
+		return 0, 0, "", fmt.Errorf("warmth is 0 to 100")
 	}
 	return br, ct, ip, nil
 }

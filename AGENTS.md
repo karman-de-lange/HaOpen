@@ -11,10 +11,10 @@ Rules for working in this repo. Follow them.
 ## What this is
 
 - One small Go process for a 1 GB, 32-bit box. A few megabytes of RAM.
-- Standard library only. Do not add a module dependency, Home Assistant, gohome, Zigbee2MQTT, a Matter SDK, or a HomeKit library.
+- The only module dependency is `thingfabric.dev/go-fabric`, which speaks Matter. Do not add Home Assistant, gohome, Zigbee2MQTT, or a second Home library.
 - Sonoff stays on stock eWeLink firmware. Never DIY mode. The eWeLink cloud app must keep working. Local control uses the device key from that one sign-in.
 - Three links, three protocols. Do not force one protocol onto a link it does not fit.
-  - Apple TV: Matter, written here, later. Pair once on the LAN. No Bluetooth radio.
+  - Apple TV: Matter, through `thingfabric.dev/go-fabric`. `internal/matter` prints the setup code and bridges the eWeLink switches. No Bluetooth radio.
   - Stock Sonoff: eWeLink LAN. That code is `internal/ewelink`.
   - `motioncamotion`: a LAN HTTP POST, later. Leave the camera as a stub until asked.
 - iHost is a last-resort Zigbee driver, not part of the core.
@@ -25,6 +25,7 @@ Rules for working in this repo. Follow them.
 
 - `cmd/haopen` is the command. Keep prompts and argument parsing there.
 - `internal/ewelink` is the account, discovery, and LAN switch. Keep the protocol there.
+- `internal/matter` is the Apple Home speaker. Keep the Matter protocol there.
 - Run and test from the repo root: `go build -o haopen ./cmd/haopen`, `./haopen list`, `go test ./...`.
 - The command is device-first: `./haopen list`, `./haopen <device>`, `./haopen <device> on`.
 

@@ -1,6 +1,6 @@
 # HaOpen
 
-Small local hub for stock eWeLink plugs. The phone UI will be the Apple Home app, through a Matter speaker written in this repo. That part is not built yet. What runs today is on/off over the LAN.
+Small local hub for stock eWeLink plugs. The phone UI is the Apple Home app. `./haopen serve` prints a Matter setup code and bridges each switch into Home. On and off from the command already works, and the same commands run when Home toggles a switch.
 
 Sonoff firmware stays stock. One sign-in stores each device key. Later commands go to the plug on the LAN. The eWeLink app keeps working.
 
@@ -10,9 +10,10 @@ Sonoff firmware stays stock. One sign-in stores each device key. Later commands 
 | --- | --- |
 | `cmd/haopen` | The command |
 | `internal/ewelink` | Account login, mDNS discovery, encrypted LAN switch |
-| `data/` | Token and device keys. Gitignored. A rebuild must not delete it |
+| `internal/matter` | Apple Home bridge, on [go-fabric](https://thingfabric.dev/go-fabric) |
+| `data/` | Token, device keys, the Matter setup secret, and the commissioned fabric. Gitignored. A rebuild must not delete it |
 
-No third-party modules. Go standard library only.
+The only module dependency is `thingfabric.dev/go-fabric`. It speaks Matter. Everything else is the Go standard library.
 
 ## Run
 
@@ -21,6 +22,7 @@ From this directory, so `data/` stays next to the source:
 ```bash
 go build -o haopen ./cmd/haopen
 ./haopen login
+./haopen serve
 ./haopen list
 ./haopen Bedroom
 ./haopen Bedroom on
@@ -29,11 +31,13 @@ go build -o haopen ./cmd/haopen
 ./haopen Outside on 2
 ```
 
-`./haopen Bedroom` prints the device and the commands it accepts. Channel numbers start at 1. Brightness is 1 to 100. Warmth is 0 (cool) to 255, and only a white bulb has that command. If a plug does not answer discovery:
+`./haopen Bedroom` prints the device and the commands it accepts. Channel numbers start at 1. Brightness is 1 to 100. Warmth is 0 (warm) to 100 (cool), and only a white bulb has that command. If a plug does not answer discovery:
 
 ```bash
 ./haopen Bedroom on --ip 10.3.1.100
 ```
+
+`serve` stays running. In the Home app: Add Accessory, More options, then the setup code. The code is stored in `data/matter.json` and does not change on a rebuild. Once Home has added the hub, that commissioning stays in `data/fabric.db`. Each plug and each channel of a multi-gang plug shows up as its own switch. A white bulb shows up as a light with brightness and warm-to-cool colour. `./haopen Bedroom white 40 80` sets the same brightness, 1 to 100, and warmth, 0 warm to 100 cool. A temperature probe shows its own temperature tile, and a humidity tile when the probe reports humidity. A plug with a power meter shows watts on that plug.
 
 `login` asks for the app id and app secret from [dev.ewelink.cc](https://dev.ewelink.cc), then opens the eWeLink sign-in page. A Standard Role app cannot use password login. The redirect URL in that app must be exactly `http://127.0.0.1:18765/callback`. The password is not saved. The app id, token, and device keys go in `data/auth.json`.
 
