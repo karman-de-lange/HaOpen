@@ -235,10 +235,13 @@ func (b *bridge) takeCloud(fresh []ewelink.Device) {
 	b.mu.Lock()
 	now := time.Now()
 	kept := map[string]ewelink.Device{}
+	before := map[string]storedLight{}
 	for _, d := range b.store.Devices {
 		if b.heardOnLAN(d.ID, now) {
 			kept[d.ID] = cloneReadings(d)
+			continue
 		}
+		before[d.ID] = storedLight{br: cloneInt(d.Brightness), ct: cloneInt(d.Warmth)}
 	}
 	ewelink.CopyReadings(b.store.Devices, fresh)
 	for i := range b.store.Devices {
@@ -247,6 +250,17 @@ func (b *bridge) takeCloud(fresh []ewelink.Device) {
 			continue
 		}
 		restoreReadings(&b.store.Devices[i], prev)
+	}
+	var lights []string
+	for i := range b.store.Devices {
+		id := b.store.Devices[i].ID
+		prev, ok := before[id]
+		if !ok {
+			continue
+		}
+		if !sameInt(prev.br, b.store.Devices[i].Brightness) || !sameInt(prev.ct, b.store.Devices[i].Warmth) {
+			lights = append(lights, id)
+		}
 	}
 	meters := make([]*plugMeter, 0, len(b.meters))
 	for _, m := range b.meters {
@@ -270,12 +284,28 @@ func (b *bridge) takeCloud(fresh []ewelink.Device) {
 	}
 	b.mu.Unlock()
 	b.adoptSwitches(cloud)
+	for _, id := range lights {
+		b.showLight(id)
+	}
 	for _, m := range meters {
 		m.poke()
 	}
 	for _, p := range probes {
 		p.poke()
 	}
+}
+
+type storedLight struct {
+	br *int
+	ct *int
+}
+
+func cloneInt(v *int) *int {
+	if v == nil {
+		return nil
+	}
+	n := *v
+	return &n
 }
 
 // adoptSwitches copies a switch that moved outside Home onto the tile.

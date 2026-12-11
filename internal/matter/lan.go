@@ -35,11 +35,13 @@ type lanNotes struct {
 	switches []switchNote
 	power    []string
 	climate  []string
+	lights   []string
 }
 
 // followLAN watches the local network on its own goroutines. Sightings
-// come in on one channel. Switch, power, and temperature updates go out
-// on their own channels. The Matter run loop is separate from all of them.
+// come in on one channel. Switch, power, temperature, and light updates
+// go out on their own channels. The Matter run loop is separate from all
+// of them.
 func (b *bridge) followLAN(ctx context.Context) {
 	if b == nil || ctx.Err() != nil {
 		return
@@ -48,12 +50,14 @@ func (b *bridge) followLAN(ctx context.Context) {
 	switches := make(chan switchNote, 16)
 	power := make(chan string, 32)
 	climate := make(chan string, 32)
+	lights := make(chan string, 16)
 	go b.queryLAN(ctx, sightings)
 	go b.listenLAN(ctx, sightings)
-	go b.decodeLAN(ctx, sightings, switches, power, climate)
+	go b.decodeLAN(ctx, sightings, switches, power, climate, lights)
 	go b.serveLANSwitches(ctx, switches)
 	go b.serveLANPower(ctx, power)
 	go b.serveLANClimate(ctx, climate)
+	go b.serveLANLights(ctx, lights)
 }
 
 func (b *bridge) listenLAN(ctx context.Context, out chan<- ewelink.Sighting) {
@@ -109,7 +113,7 @@ func (b *bridge) queryLAN(ctx context.Context, out chan<- ewelink.Sighting) {
 	}
 }
 
-func (b *bridge) decodeLAN(ctx context.Context, in <-chan ewelink.Sighting, switches chan<- switchNote, power, climate chan<- string) {
+func (b *bridge) decodeLAN(ctx context.Context, in <-chan ewelink.Sighting, switches chan<- switchNote, power, climate, lights chan<- string) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -123,14 +127,14 @@ func (b *bridge) decodeLAN(ctx context.Context, in <-chan ewelink.Sighting, swit
 				plain = ewelink.DecryptTXT(s.Found, dev.Key)
 			}
 			notes := b.absorbPlain(s.ID, s.Found, plain)
-			if !b.emit(ctx, notes, switches, power, climate) {
+			if !b.emit(ctx, notes, switches, power, climate, lights) {
 				return
 			}
 		}
 	}
 }
 
-func (b *bridge) emit(ctx context.Context, notes lanNotes, switches chan<- switchNote, power, climate chan<- string) bool {
+func (b *bridge) emit(ctx context.Context, notes lanNotes, switches chan<- switchNote, power, climate, lights chan<- string) bool {
 	for _, note := range notes.switches {
 		select {
 		case <-ctx.Done():
@@ -150,6 +154,13 @@ func (b *bridge) emit(ctx context.Context, notes lanNotes, switches chan<- switc
 		case <-ctx.Done():
 			return false
 		case climate <- id:
+		}
+	}
+	for _, id := range notes.lights {
+		select {
+		case <-ctx.Done():
+			return false
+		case lights <- id:
 		}
 	}
 	return true
@@ -188,6 +199,17 @@ func (b *bridge) serveLANClimate(ctx context.Context, in <-chan string) {
 	}
 }
 
+func (b *bridge) serveLANLights(ctx context.Context, in <-chan string) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case id := <-in:
+			b.showLight(id)
+		}
+	}
+}
+
 // deliver applies notes the same way the channel consumers do. Tests use
 // it so they do not have to wait on the network.
 func (b *bridge) deliver(notes lanNotes) {
@@ -199,6 +221,9 @@ func (b *bridge) deliver(notes lanNotes) {
 	}
 	for _, id := range notes.climate {
 		b.pokeClimate(id)
+	}
+	for _, id := range notes.lights {
+		b.showLight(id)
 	}
 }
 
@@ -225,9 +250,10 @@ func (b *bridge) pokeClimate(id string) {
 }
 
 // absorbPlain folds one decrypted advertisement into the store. Switches
-// are left for adoptSwitches, which keeps a Home tap from being undone.
-// Meters and probes are written here. An IP promotes that one device onto
-// the LAN. Other devices stay as they are.
+// are left for adoptSwitches, and a bulb's brightness is left for
+// showLight, so a Home drag is not undone. Meters and probes are written
+// here. An IP promotes that one device onto the LAN. Other devices stay
+// as they are.
 func (b *bridge) absorbPlain(id string, f ewelink.Found, plain string) lanNotes {
 	if b == nil || id == "" {
 		return lanNotes{}
@@ -271,11 +297,10 @@ func (b *bridge) absorbPlain(id string, f ewelink.Found, plain string) lanNotes 
 		cur.Hum = next.Hum
 		notes.climate = []string{id}
 	}
-	if !sameInt(cur.Brightness, next.Brightness) {
+	if !sameInt(cur.Brightness, next.Brightness) || !sameInt(cur.Warmth, next.Warmth) {
 		cur.Brightness = next.Brightness
-	}
-	if !sameInt(cur.Warmth, next.Warmth) {
 		cur.Warmth = next.Warmth
+		notes.lights = []string{id}
 	}
 	b.touchLAN(id)
 	if f.Seq > 0 {

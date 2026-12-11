@@ -6,6 +6,10 @@ import (
 	"os"
 	"time"
 
+	"thingfabric.dev/go-fabric/cluster/light"
+	ccdef "thingfabric.dev/go-fabric/cluster/spec/colorcontrol"
+	"thingfabric.dev/go-fabric/device"
+
 	"haopen/internal/ewelink"
 )
 
@@ -62,13 +66,25 @@ func miredsToWarmth(m uint16) int {
 
 // bulb is one white light. Home's brightness and colour temperature both
 // become the eWeLink white command, which always carries both numbers.
+// listeners is how a change on the bulb itself — the eWeLink app, the
+// wall, the web — reaches Home's brightness slider. The level server
+// watches it. Colour temperature is told to its own server.
 type bulb struct {
+	listeners
 	b      *bridge
 	name   string
 	dev    ewelink.Device
 	outlet int
 	br     int
 	ct     int
+}
+
+// lightView is one bulb Home is showing, with the colour server that
+// holds the warmth slider. Brightness is read from the bulb.
+type lightView struct {
+	id    string
+	bulb  *bulb
+	color *light.ColorControlServer
 }
 
 func newBulb(b *bridge, a accessory) *bulb {
@@ -145,4 +161,79 @@ func (s *bulb) apply(ctx context.Context, br int, setBr bool, ct int, setCt bool
 	s.b.remember(s.name, s.dev, s.outlet, "on")
 	fmt.Printf("%s white %d %d\n", s.name, br, ct)
 	return nil
+}
+
+// noteLight remembers the bulb and its colour server. The level server
+// already reads the bulb, so a later LAN brightness only has to change
+// the bulb and tell the listeners.
+func (b *bridge) noteLight(id string, lamp *bulb, d *device.Device) {
+	if b == nil || lamp == nil || id == "" {
+		return
+	}
+	view := lightView{id: id, bulb: lamp}
+	if d != nil {
+		if color, ok := d.Server(ccdef.ClusterID).(*light.ColorControlServer); ok {
+			view.color = color
+		}
+	}
+	b.lights = append(b.lights, view)
+}
+
+// showLight copies a brightness or warmth that arrived outside Home onto
+// the sliders. It does not send anything to the bulb. A Home drag holds
+// the device, and that reading is left alone so the drag is not undone.
+func (b *bridge) showLight(id string) {
+	if b == nil || id == "" {
+		return
+	}
+	order := b.deviceOrder(id)
+	if !order.TryLock() {
+		return
+	}
+	defer order.Unlock()
+	b.mu.Lock()
+	if b.switchHeld(id, time.Now()) {
+		b.mu.Unlock()
+		return
+	}
+	dev, ok := deviceByID(b.store.Devices, id)
+	if !ok {
+		b.mu.Unlock()
+		return
+	}
+	var view lightView
+	found := false
+	for _, v := range b.lights {
+		if v.id == id && v.bulb != nil {
+			view = v
+			found = true
+			break
+		}
+	}
+	if !found {
+		b.mu.Unlock()
+		return
+	}
+	br, ct := view.bulb.br, view.bulb.ct
+	brChanged, ctChanged := false, false
+	if dev.Brightness != nil && *dev.Brightness != br {
+		br = *dev.Brightness
+		brChanged = true
+		view.bulb.br = br
+	}
+	if dev.Warmth != nil && *dev.Warmth != ct {
+		ct = *dev.Warmth
+		ctChanged = true
+		view.bulb.ct = ct
+	}
+	b.mu.Unlock()
+	if brChanged {
+		view.bulb.poke()
+	}
+	if ctChanged && view.color != nil {
+		view.color.Set(ccdef.Color{
+			Mode:                   light.ColorModeColorTemperature,
+			ColorTemperatureMireds: warmthToMireds(ct),
+		})
+	}
 }

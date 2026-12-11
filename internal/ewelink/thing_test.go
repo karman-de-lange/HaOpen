@@ -164,6 +164,30 @@ func TestDeviceFromItem(t *testing.T) {
 	}
 }
 
+func TestSceneBrightnessWins(t *testing.T) {
+	d := Device{}
+	ApplyAdvertised(&d, `{"ltype":"nightLight","nightLight":{"br":40,"ct":10},"white":{"br":3,"ct":5}}`)
+	if d.Brightness == nil || *d.Brightness != 40 || d.Warmth == nil || *d.Warmth != 10 {
+		t.Fatalf("nightLight br %v ct %v", d.Brightness, d.Warmth)
+	}
+	ApplyAdvertised(&d, `{"switch":"on"}`)
+	if d.Brightness == nil || *d.Brightness != 40 || d.Warmth == nil || *d.Warmth != 10 {
+		t.Fatalf("switch cleared the level br %v ct %v", d.Brightness, d.Warmth)
+	}
+	ApplyAdvertised(&d, `{"ltype":"nightLight","nightLight":{"br":7,"ct":0}}`)
+	if d.Brightness == nil || *d.Brightness != 7 || d.Warmth == nil || *d.Warmth != 0 {
+		t.Fatalf("warm end br %v ct %v", d.Brightness, d.Warmth)
+	}
+	ApplyAdvertised(&d, `{"ltype":"bright","bright":{"br":80,"ct":255},"white":{"br":3,"ct":5}}`)
+	if d.Brightness == nil || *d.Brightness != 80 || d.Warmth == nil || *d.Warmth != 5 {
+		t.Fatalf("bright br %v ct %v", d.Brightness, d.Warmth)
+	}
+	ApplyAdvertised(&d, `{"ltype":"nightLight","white":{"br":3,"ct":5}}`)
+	if d.Brightness == nil || *d.Brightness != 3 || d.Warmth == nil || *d.Warmth != 5 {
+		t.Fatalf("fallback br %v ct %v", d.Brightness, d.Warmth)
+	}
+}
+
 func TestAbsorbScanStampsRoute(t *testing.T) {
 	devices := []Device{
 		{ID: "a", Name: "Bedroom", Home: "Napier", IP: "10.3.1.9", Port: 80},

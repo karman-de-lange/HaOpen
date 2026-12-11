@@ -117,8 +117,9 @@ func openAccessory(ctx context.Context, b *bridge, a accessory) (*device.Device,
 	decl := onoffdef.Declare{Initial: onoffdef.Patch{OnOff: &on}}
 	var level levelcontroldef.Declare
 	var color colorcontroldef.Declare
+	var lamp *bulb
 	if a.Light {
-		lamp := newBulb(b, a)
+		lamp = newBulb(b, a)
 		decl.Sink = lamp
 		minM, maxM := uint16(coolMireds), uint16(warmMireds)
 		start := warmthToMireds(lamp.ct)
@@ -142,6 +143,7 @@ func openAccessory(ctx context.Context, b *bridge, a accessory) (*device.Device,
 			return nil, err
 		}
 		b.noteSwitch(a, d.Device)
+		b.noteLight(a.Device.ID, lamp, d.Device)
 		return d.Device, nil
 	}
 	var meter *plugMeter
@@ -216,6 +218,9 @@ type bridge struct {
 	// switches are the OnOff servers Home is showing. A cloud poll writes
 	// a change from the eWeLink app through them.
 	switches []switchView
+	// lights are the bulbs Home is showing. A brightness or warmth from
+	// outside Home is written onto the slider through them.
+	lights []lightView
 	// quiet is the time until which an outside switch is ignored for that
 	// device, because Home just sent one.
 	quiet map[string]time.Time

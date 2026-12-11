@@ -194,20 +194,7 @@ func (d *Device) readSensors(params map[string]json.RawMessage) {
 		}
 		d.Hum = measure(params["currentHumidity"], "%")
 	}
-	if raw, ok := params["white"]; ok {
-		var w struct {
-			Br *int `json:"br"`
-			Ct *int `json:"ct"`
-		}
-		if json.Unmarshal(raw, &w) == nil {
-			if w.Br != nil && *w.Br >= 1 && *w.Br <= 100 {
-				d.Brightness = w.Br
-			}
-			if w.Ct != nil && *w.Ct >= 0 && *w.Ct <= 100 {
-				d.Warmth = w.Ct
-			}
-		}
-	}
+	d.readLight(params)
 	if w, ok := number(params["power"]); ok {
 		d.setWatt(0, d.electrical(w))
 	}
@@ -234,6 +221,50 @@ func (d *Device) readSensors(params map[string]json.RawMessage) {
 			d.setWh(i, k*1000)
 		}
 	}
+}
+
+// readLight stores brightness and warmth. The live numbers are on the
+// scene the bulb is showing (nightLight, bright, white). A scene object
+// that is missing falls back to white. A number outside 1..100 brightness
+// or 0..100 warmth is left as it was, so a colour scene cannot wipe the
+// last white level.
+func (d *Device) readLight(params map[string]json.RawMessage) {
+	br, ct := lightLevels(params["white"])
+	if name, ok := jsonString(params["ltype"]); ok && name != "" {
+		sceneBr, sceneCt := lightLevels(params[name])
+		if sceneBr != nil {
+			br = sceneBr
+		}
+		if sceneCt != nil {
+			ct = sceneCt
+		}
+	}
+	if br != nil {
+		d.Brightness = br
+	}
+	if ct != nil {
+		d.Warmth = ct
+	}
+}
+
+func lightLevels(raw json.RawMessage) (br, ct *int) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var w struct {
+		Br *int `json:"br"`
+		Ct *int `json:"ct"`
+	}
+	if json.Unmarshal(raw, &w) != nil {
+		return nil, nil
+	}
+	if w.Br != nil && *w.Br >= 1 && *w.Br <= 100 {
+		br = w.Br
+	}
+	if w.Ct != nil && *w.Ct >= 0 && *w.Ct <= 100 {
+		ct = w.Ct
+	}
+	return br, ct
 }
 
 // electrical converts a reported power, voltage or current into watts,

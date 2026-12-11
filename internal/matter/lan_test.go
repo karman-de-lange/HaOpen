@@ -10,6 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"thingfabric.dev/go-fabric/cluster/levelcontrol"
+	colorcontroldef "thingfabric.dev/go-fabric/cluster/spec/colorcontrol"
+	levelcontroldef "thingfabric.dev/go-fabric/cluster/spec/levelcontrol"
+	"thingfabric.dev/go-fabric/contract"
+	"thingfabric.dev/go-fabric/device"
+
 	"haopen/internal/ewelink"
 )
 
@@ -58,7 +64,7 @@ func TestLANAdvertisementReachesHome(t *testing.T) {
 	}
 
 	again := b.absorbPlain("p", found, plain)
-	if len(again.switches) != 0 || len(again.power) != 0 || len(again.climate) != 0 {
+	if len(again.switches) != 0 || len(again.power) != 0 || len(again.climate) != 0 || len(again.lights) != 0 {
 		t.Fatalf("repeat %+v", again)
 	}
 
@@ -206,4 +212,189 @@ func TestLANCommandUsesThePlug(t *testing.T) {
 	if b.store.Devices[0].Route != ewelink.RouteLAN || b.store.Devices[0].Switches[0] != "on" {
 		t.Fatalf("after command %+v", b.store.Devices[0])
 	}
+}
+
+func TestWebBrightnessReachesHome(t *testing.T) {
+	hits := make(chan string, 4)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case hits <- r.URL.Path:
+		default:
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"error":0}`))
+	}))
+	srv.Listener = ln
+	srv.Start()
+	t.Cleanup(srv.Close)
+	host, portStr, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noCommand := func() {
+		t.Helper()
+		select {
+		case path := <-hits:
+			t.Fatalf("the bulb was commanded on %s", path)
+		default:
+		}
+	}
+
+	br, ct := 5, 0
+	dev := ewelink.Device{
+		ID: "bed", Name: "Bedroom", Key: "test-device-key", UIID: 135,
+		Route: ewelink.RouteLAN, IP: host, Port: port,
+		Channels: 1, Traits: []string{"light"},
+		Switches: []string{"on"}, Brightness: &br, Warmth: &ct,
+	}
+	b := &bridge{store: ewelink.Store{Devices: []ewelink.Device{dev}}}
+	d, err := openAccessory(context.Background(), b, accessory{
+		Key: "bed/0", Name: "Bedroom", Vendor: "Sonoff", Outlet: 0, On: true, Light: true, Device: dev,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	levelSrv, ok := d.Server(levelcontroldef.ClusterID).(*levelcontrol.Server)
+	if !ok {
+		t.Fatalf("level server %T", d.Server(levelcontroldef.ClusterID))
+	}
+	var notes, reports int
+	stopNotes := levelSrv.OnMatterValueChanged(func() { notes++ })
+	t.Cleanup(stopNotes)
+	stopReports := levelSrv.OnAttributeChange(func(contract.Change) { reports++ })
+	t.Cleanup(stopReports)
+
+	found := func(raw string, seq int64) ewelink.Found {
+		return ewelink.Found{IP: host, Port: port, Raw: raw, IV: "iv", Seq: seq}
+	}
+	plain := `{"switch":"on","ltype":"nightLight","nightLight":{"br":40,"ct":10},"white":{"br":5,"ct":0}}`
+	b.deliver(b.absorbPlain("bed", found("bright", 191), plain))
+	if got := currentLevel(t, d); got != brightnessToLevel(40) {
+		t.Fatalf("level %d", got)
+	}
+	if notes != 1 || reports != 1 {
+		t.Fatalf("notifications notes %d reports %d", notes, reports)
+	}
+	if got := colorcontroldef.Wrap(d.Server(colorcontroldef.ClusterID)).Get().ColorTemperatureMireds; got != warmthToMireds(10) {
+		t.Fatalf("colour %d", got)
+	}
+	if !b.switches[0].srv.OnOff() {
+		t.Fatal("the tile is off")
+	}
+	noCommand()
+
+	again := b.absorbPlain("bed", found("bright", 191), plain)
+	if len(again.lights) != 0 || notes != 1 {
+		t.Fatalf("repeat notes %+v count %d", again, notes)
+	}
+
+	stale := b.absorbPlain("bed", found("old", 190), `{"ltype":"nightLight","nightLight":{"br":5,"ct":0}}`)
+	if len(stale.lights) != 0 || currentLevel(t, d) != brightnessToLevel(40) {
+		t.Fatalf("older brightness rewound the slider: %+v", stale)
+	}
+
+	order := b.deviceOrder("bed")
+	order.Lock()
+	b.deliver(b.absorbPlain("bed", found("busy", 192), `{"ltype":"nightLight","nightLight":{"br":80,"ct":20}}`))
+	order.Unlock()
+	if currentLevel(t, d) != brightnessToLevel(40) || notes != 1 {
+		t.Fatalf("a brightness advert arrived during a command, level %d notes %d", currentLevel(t, d), notes)
+	}
+	noCommand()
+
+	b.deliver(b.absorbPlain("bed", found("after", 193), `{"ltype":"nightLight","nightLight":{"br":60,"ct":10}}`))
+	if currentLevel(t, d) != brightnessToLevel(60) || notes != 2 {
+		t.Fatalf("later brightness level %d notes %d", currentLevel(t, d), notes)
+	}
+	noCommand()
+
+	b.holdSwitch("bed")
+	b.deliver(b.absorbPlain("bed", found("quiet", 194), `{"ltype":"nightLight","nightLight":{"br":30,"ct":10}}`))
+	if currentLevel(t, d) != brightnessToLevel(60) {
+		t.Fatalf("quiet brightness moved the slider to %d", currentLevel(t, d))
+	}
+	noCommand()
+
+	b.quiet["bed"] = time.Now().Add(-time.Second)
+	b.deliver(b.absorbPlain("bed", found("off", 195), `{"switch":"off","ltype":"nightLight","nightLight":{"br":45,"ct":15}}`))
+	if currentLevel(t, d) != brightnessToLevel(45) {
+		t.Fatalf("level after quiet %d", currentLevel(t, d))
+	}
+	if got := colorcontroldef.Wrap(d.Server(colorcontroldef.ClusterID)).Get().ColorTemperatureMireds; got != warmthToMireds(15) {
+		t.Fatalf("colour after quiet %d", got)
+	}
+	if b.switches[0].srv.OnOff() || b.store.Devices[0].Switches[0] != "off" {
+		t.Fatal("on/off stopped following")
+	}
+	noCommand()
+}
+
+func TestCloudBrightnessReachesHome(t *testing.T) {
+	bedBr, bedCt := 5, 0
+	kitBr, kitCt := 20, 0
+	bed := ewelink.Device{
+		ID: "bed", Name: "Bedroom", Traits: []string{"light"},
+		Switches: []string{"on"}, Brightness: &bedBr, Warmth: &bedCt,
+	}
+	kit := ewelink.Device{
+		ID: "kit", Name: "Kitchen", Traits: []string{"light"},
+		Switches: []string{"on"}, Brightness: &kitBr, Warmth: &kitCt,
+	}
+	b := &bridge{store: ewelink.Store{Devices: []ewelink.Device{bed, kit}}}
+	bedDev, err := openAccessory(context.Background(), b, accessory{
+		Key: "bed/0", Name: "Bedroom", Vendor: "Sonoff", Outlet: 0, On: true, Light: true, Device: bed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kitDev, err := openAccessory(context.Background(), b, accessory{
+		Key: "kit/0", Name: "Kitchen", Vendor: "Sonoff", Outlet: 0, On: true, Light: true, Device: kit,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	levelSrv, ok := kitDev.Server(levelcontroldef.ClusterID).(*levelcontrol.Server)
+	if !ok {
+		t.Fatalf("level server %T", kitDev.Server(levelcontroldef.ClusterID))
+	}
+	var notes int
+	stop := levelSrv.OnMatterValueChanged(func() { notes++ })
+	t.Cleanup(stop)
+	b.touchLAN("bed")
+
+	cloudBedBr, cloudBedCt := 90, 90
+	cloudKitBr, cloudKitCt := 70, 80
+	b.takeCloud([]ewelink.Device{
+		{ID: "bed", Switches: []string{"off"}, Brightness: &cloudBedBr, Warmth: &cloudBedCt},
+		{ID: "kit", Switches: []string{"on"}, Brightness: &cloudKitBr, Warmth: &cloudKitCt},
+	})
+	if currentLevel(t, bedDev) != brightnessToLevel(5) || !b.switches[0].srv.OnOff() {
+		t.Fatalf("fresh bedroom level %d on %v", currentLevel(t, bedDev), b.switches[0].srv.OnOff())
+	}
+	if got := b.store.Devices[0].Brightness; got == nil || *got != 5 {
+		t.Fatalf("fresh bedroom store %v", got)
+	}
+	if currentLevel(t, kitDev) != brightnessToLevel(70) || notes != 1 {
+		t.Fatalf("kitchen level %d notes %d", currentLevel(t, kitDev), notes)
+	}
+	if got := colorcontroldef.Wrap(kitDev.Server(colorcontroldef.ClusterID)).Get().ColorTemperatureMireds; got != warmthToMireds(80) {
+		t.Fatalf("kitchen colour %d", got)
+	}
+}
+
+func currentLevel(t *testing.T, d *device.Device) uint8 {
+	t.Helper()
+	level := levelcontroldef.Wrap(d.Server(levelcontroldef.ClusterID)).Get().CurrentLevel
+	if level == nil {
+		t.Fatal("level missing")
+	}
+	return *level
 }
